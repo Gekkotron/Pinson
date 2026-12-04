@@ -4,6 +4,7 @@
 import { health, healthCheck, updateYtDlp } from '../api.js';
 import { formatUptime, isNewer, relativeTime } from '../health-format.js';
 import { icon } from '../icons.js';
+import { connectInfo } from '../mcp-connect.js';
 import { h, toast } from '../ui.js';
 
 const POLL_MS = 2000;
@@ -20,6 +21,33 @@ const row = (label, ...value) =>
 
 const card = (title, ...children) =>
   h('section', { class: 'health-card' }, h('h2', { class: 'history-day', text: title }), h('div', { class: 'health-body' }, ...children));
+
+/** One command or address in a `<code>` with a Copy button (no clipboard on plain http: select the text instead). */
+function copyRow({ label, value }) {
+  const what = label === 'Address' ? 'address' : `${label} command`;
+  const code = h('code', { class: 'health-code', text: value });
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast('Copied');
+    } catch {
+      getSelection()?.selectAllChildren(code);
+      toast('Press Ctrl+C / ⌘C to copy');
+    }
+  };
+  const button = h('button', { type: 'button', class: 'pill', 'aria-label': `Copy ${what}`, onclick: copy }, 'Copy');
+  const r = row(label, h('div', { class: 'health-copy' }, code, button));
+  r.classList.add('connect-row'); // stacks label above the command on narrow screens
+  return r;
+}
+
+const connectCard = () =>
+  card(
+    'Connect an AI assistant',
+    h('p', { class: 'health-muted', text: 'Let Claude or Codex build playlists from your listening history and control playback.' }),
+    ...connectInfo(window.location.origin).map(copyRow),
+    h('p', { class: 'health-muted', text: 'Works from a computer on the same network as Pinson.' }),
+  );
 
 export function renderHealth(el) {
   let data = null;
@@ -133,8 +161,10 @@ export function renderHealth(el) {
     );
   }
 
+  const connect = connectCard(); // static: built once, reused by every repaint
+
   function paint() {
-    body.replaceChildren(checkCard(), ytDlpCard(), serverCard(), problemsCard());
+    body.replaceChildren(checkCard(), ytDlpCard(), serverCard(), problemsCard(), connect);
   }
 
   function schedule() {

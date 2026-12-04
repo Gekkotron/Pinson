@@ -4935,3 +4935,828 @@ async fn smart_forgotten_favorites_use_favorites_order() {
         .collect();
     assert_eq!(ids, ["f", "e", "d", "b", "a"]);
 }
+
+// ---- MCP tools ----
+
+fn mcp_ctx(services: Services) -> pinson::mcp::Ctx {
+    pinson::mcp::Ctx::new(services)
+}
+
+fn by(id: &str, title: &str, artists: &str) -> Song {
+    Song {
+        artists: artists.into(),
+        ..song(id, title)
+    }
+}
+
+async fn mcp_call(ctx: &pinson::mcp::Ctx, name: &str, args: Value) -> Result<Value, String> {
+    pinson::mcp::tools::call(ctx, name, &args)
+        .await
+        .map_err(|e| e.0)
+}
+
+fn mcp_play_ids(v: &Value) -> Vec<String> {
+    v["plays"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn mcp_recent_plays_pages_and_hides() {
+    let services = services();
+    services.hidden.hide_artist("Hidden Band").unwrap();
+    services.history.record(&by("a", "A", "Daft Punk")).unwrap();
+    services
+        .history
+        .record(&by("b", "B", "Hidden Band"))
+        .unwrap();
+    services.history.record(&by("c", "C", "Daft Punk")).unwrap();
+    let ctx = mcp_ctx(services);
+
+    let first = mcp_call(&ctx, "recent_plays", json!({"limit": 2}))
+        .await
+        .unwrap();
+    assert_eq!(mcp_play_ids(&first), ["c"]);
+    let play = &first["plays"][0];
+    assert!(play["playId"].is_i64() && play["playedAt"].is_string());
+    assert_eq!(play["title"], "C");
+    assert!(play.get("artworkUrl").is_none());
+    let before = first["nextBefore"].as_i64().expect("nextBefore");
+
+    let rest = mcp_call(&ctx, "recent_plays", json!({"limit": 2, "before": before}))
+        .await
+        .unwrap();
+    assert_eq!(mcp_play_ids(&rest), ["a"]);
+    assert!(rest.get("nextBefore").is_none());
+}
+
+#[tokio::test]
+async fn mcp_recent_plays_keeps_cursor_when_page_is_all_hidden() {
+    let services = services();
+    services.hidden.hide_artist("Hidden Band").unwrap();
+    services.history.record(&by("a", "A", "Daft Punk")).unwrap();
+    services
+        .history
+        .record(&by("b", "B", "Hidden Band"))
+        .unwrap();
+    services
+        .history
+        .record(&by("c", "C", "Hidden Band"))
+        .unwrap();
+    let ctx = mcp_ctx(services);
+
+    let first = mcp_call(&ctx, "recent_plays", json!({"limit": 2}))
+        .await
+        .unwrap();
+    assert!(mcp_play_ids(&first).is_empty());
+    let before = first["nextBefore"].as_i64().expect("nextBefore");
+    let next = mcp_call(&ctx, "recent_plays", json!({"limit": 2, "before": before}))
+        .await
+        .unwrap();
+    assert_eq!(mcp_play_ids(&next), ["a"]);
+}
+
+#[tokio::test]
+async fn mcp_recent_plays_rejects_bad_limit() {
+    let ctx = mcp_ctx(services());
+    for bad in [json!(0), json!(201), json!("ten")] {
+        let err = mcp_call(&ctx, "recent_plays", json!({ "limit": bad }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("limit"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn mcp_listening_stats_default_month_and_hides() {
+    let services = services();
+    services.hidden.hide_artist("Hidden Band").unwrap();
+    services.history.record(&by("a", "A", "Daft Punk")).unwrap();
+    services
+        .history
+        .record(&by("b", "B", "Hidden Band"))
+        .unwrap();
+    let ctx = mcp_ctx(services);
+
+    let out = mcp_call(&ctx, "listening_stats", json!({})).await.unwrap();
+    assert_eq!(out["period"], "month");
+    assert_eq!(out["plays"], 1);
+    let top = out["topSongs"].as_array().unwrap();
+    assert_eq!(top.len(), 1);
+    assert_eq!(top[0]["id"], "a");
+    assert_eq!(top[0]["plays"], 1);
+    assert_eq!(out["byHour"].as_array().unwrap().len(), 24);
+    assert!(!out.to_string().contains("artworkUrl"));
+}
+
+#[tokio::test]
+async fn mcp_listening_stats_rejects_bad_period() {
+    let ctx = mcp_ctx(services());
+    let err = mcp_call(&ctx, "listening_stats", json!({"period": "decade"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err, "period must be week, month, year or all");
+}
+
+#[tokio::test]
+async fn mcp_search_songs_remembers_and_limits() {
+    let searcher = Arc::new(FakeSearcher {
+        results: Some(vec![
+            song("s1", "One"),
+            song("s2", "Two"),
+            song("s3", "Three"),
+        ]),
+        ..Default::default()
+    });
+    let ctx = mcp_ctx(services_with(searcher, Favorites::in_memory()));
+    let out = mcp_call(&ctx, "search_songs", json!({"query": "x", "limit": 2}))
+        .await
+        .unwrap();
+    assert_eq!(out["songs"].as_array().unwrap().len(), 2);
+    assert!(ctx.seen.get("s1").is_some() && ctx.seen.get("s2").is_some());
+    assert!(
+        mcp_call(&ctx, "search_songs", json!({"query": "  "}))
+            .await
+            .is_err()
+    );
+    assert!(
+        mcp_call(&ctx, "search_songs", json!({"query": "x", "limit": 21}))
+            .await
+            .unwrap_err()
+            .contains("limit")
+    );
+}
+
+#[tokio::test]
+async fn mcp_search_songs_failure_is_tool_error() {
+    let searcher = Arc::new(FakeSearcher {
+        fail: true,
+        ..Default::default()
+    });
+    let ctx = mcp_ctx(services_with(searcher, Favorites::in_memory()));
+    let err = mcp_call(&ctx, "search_songs", json!({"query": "x"}))
+        .await
+        .unwrap_err();
+    assert!(err.contains("search failed"), "{err}");
+    assert!(mcp_call(&ctx, "list_playlists", json!({})).await.is_ok());
+}
+
+#[tokio::test]
+async fn mcp_list_and_get_playlist() {
+    let services = services();
+    let made = services
+        .playlists
+        .create("Road trip", vec![song("a", "A"), song("b", "B")])
+        .unwrap();
+    let ctx = mcp_ctx(services);
+    let list = mcp_call(&ctx, "list_playlists", json!({})).await.unwrap();
+    assert_eq!(
+        list,
+        json!({"playlists": [{"id": made.id, "name": "Road trip", "songCount": 2}]})
+    );
+    let got = mcp_call(&ctx, "get_playlist", json!({"id": made.id}))
+        .await
+        .unwrap();
+    assert_eq!(got["name"], "Road trip");
+    assert_eq!(got["songs"][1]["id"], "b");
+}
+
+#[tokio::test]
+async fn mcp_get_playlist_unknown_id() {
+    let ctx = mcp_ctx(services());
+    let err = mcp_call(&ctx, "get_playlist", json!({"id": "nope"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err, "no playlist nope");
+}
+
+#[tokio::test]
+async fn mcp_now_playing_idle() {
+    let ctx = mcp_ctx(services());
+    let out = mcp_call(&ctx, "now_playing", Value::Null).await.unwrap();
+    assert_eq!(out["status"], "stopped");
+    assert!(out["current"].is_null());
+    assert_eq!(out["positionSecs"], 0);
+    assert_eq!(out["upNext"], json!([]));
+}
+
+#[tokio::test]
+async fn mcp_unknown_tool() {
+    let ctx = mcp_ctx(services());
+    let err = mcp_call(&ctx, "nope", json!({})).await.unwrap_err();
+    assert!(err.contains("unknown tool"), "{err}");
+}
+
+fn mcp_ids(songs: &[&str]) -> Value {
+    json!(songs)
+}
+
+fn mcp_up_next(state: &Value) -> Vec<String> {
+    state["upNext"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn mcp_create_playlist_from_search_ids() {
+    let with_art = |id: &str, title: &str| Song {
+        artwork_url: Some(format!("https://img/{id}.jpg")),
+        ..song(id, title)
+    };
+    let searcher = Arc::new(FakeSearcher {
+        results: Some(vec![with_art("s1", "One"), with_art("s2", "Two")]),
+        ..Default::default()
+    });
+    let services = services_with(searcher, Favorites::in_memory());
+    let ctx = mcp_ctx(services.clone());
+    mcp_call(&ctx, "search_songs", json!({"query": "x"}))
+        .await
+        .unwrap();
+    let made = mcp_call(
+        &ctx,
+        "create_playlist",
+        json!({"name": "Mix", "songIds": ["s2", "s1"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(made["name"], "Mix");
+    assert_eq!(made["songCount"], 2);
+    let id = made["id"].as_str().unwrap();
+    let (status, body) = send(
+        &app_from(services),
+        "GET",
+        &format!("/api/playlists/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let songs = body["songs"].as_array().unwrap();
+    assert_eq!(songs[0]["videoId"], "s2");
+    assert_eq!(songs[0]["title"], "Two");
+    assert_eq!(songs[0]["artists"], "Daft Punk");
+    assert_eq!(songs[0]["artworkUrl"], "https://img/s2.jpg");
+    assert_eq!(songs[1]["videoId"], "s1");
+}
+
+#[tokio::test]
+async fn mcp_create_playlist_unknown_id_saves_nothing() {
+    let services = services();
+    services.history.record(&song("known", "Known")).unwrap();
+    let ctx = mcp_ctx(services.clone());
+    let err = mcp_call(
+        &ctx,
+        "create_playlist",
+        json!({"name": "Mix", "songIds": ["known", "nope"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "unknown song IDs: nope. Find them with search_songs first; nothing was changed."
+    );
+    assert!(services.playlists.list().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_song_ids_bounds() {
+    let services = services();
+    let ctx = mcp_ctx(services.clone());
+    let too_many: Vec<String> = (0..501).map(|i| format!("id{i}")).collect();
+    for bad in [json!([]), json!(too_many), json!("abc"), json!([1])] {
+        let err = mcp_call(
+            &ctx,
+            "create_playlist",
+            json!({"name": "Mix", "songIds": bad}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("songIds"), "{err}");
+    }
+    let err = mcp_call(&ctx, "create_playlist", json!({"name": "Mix"}))
+        .await
+        .unwrap_err();
+    assert!(err.contains("songIds"), "{err}");
+    assert!(services.playlists.list().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_create_playlist_bad_name() {
+    let services = services();
+    services.history.record(&song("a", "A")).unwrap();
+    let ctx = mcp_ctx(services.clone());
+    for name in ["   ".to_owned(), "x".repeat(101)] {
+        assert!(
+            mcp_call(
+                &ctx,
+                "create_playlist",
+                json!({"name": name, "songIds": ["a"]})
+            )
+            .await
+            .is_err()
+        );
+    }
+    assert!(services.playlists.list().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_add_to_playlist_counts_skipped() {
+    let services = services();
+    services.history.record(&song("a", "A")).unwrap();
+    services.history.record(&song("b", "B")).unwrap();
+    let made = services
+        .playlists
+        .create("P", vec![song("a", "A")])
+        .unwrap();
+    let ctx = mcp_ctx(services.clone());
+    let out = mcp_call(
+        &ctx,
+        "add_to_playlist",
+        json!({"id": made.id, "songIds": ["a", "b"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, json!({"added": 1, "skipped": 1}));
+    assert_eq!(services.playlists.get(&made.id).unwrap().songs.len(), 2);
+    let err = mcp_call(
+        &ctx,
+        "add_to_playlist",
+        json!({"id": "nope", "songIds": ["a"]}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("nope"), "{err}");
+}
+
+#[tokio::test]
+async fn mcp_rename_playlist() {
+    let services = services();
+    let made = services
+        .playlists
+        .create("Old", vec![song("a", "A")])
+        .unwrap();
+    let ctx = mcp_ctx(services.clone());
+    let out = mcp_call(
+        &ctx,
+        "rename_playlist",
+        json!({"id": made.id, "name": "  New  "}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, json!({"id": made.id, "name": "New"}));
+    assert_eq!(services.playlists.get(&made.id).unwrap().name, "New");
+    assert!(
+        mcp_call(&ctx, "rename_playlist", json!({"id": made.id, "name": " "}))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn mcp_rename_unknown_playlist() {
+    let ctx = mcp_ctx(services());
+    let err = mcp_call(&ctx, "rename_playlist", json!({"id": "nope", "name": "X"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err, "no playlist nope");
+}
+
+#[tokio::test]
+async fn mcp_play_needs_exactly_one_source() {
+    let services = services();
+    services.history.record(&song("a", "A")).unwrap();
+    let made = services
+        .playlists
+        .create("P", vec![song("a", "A")])
+        .unwrap();
+    let ctx = mcp_ctx(services);
+    for args in [json!({}), json!({"playlistId": made.id, "songIds": ["a"]})] {
+        let err = mcp_call(&ctx, "play", args).await.unwrap_err();
+        assert_eq!(err, "give either playlistId or songIds");
+    }
+    let state = mcp_call(&ctx, "now_playing", json!({})).await.unwrap();
+    assert_eq!(state["status"], "stopped");
+}
+
+#[tokio::test]
+async fn mcp_play_playlist_then_now_playing() {
+    let services = services();
+    let made = services
+        .playlists
+        .create("P", vec![song("a", "A"), song("b", "B")])
+        .unwrap();
+    let ctx = mcp_ctx(services);
+    let out = mcp_call(&ctx, "play", json!({"playlistId": made.id}))
+        .await
+        .unwrap();
+    assert_eq!(out["count"], 2);
+    assert_eq!(out["first"]["id"], "a");
+    let state = mcp_call(&ctx, "now_playing", json!({})).await.unwrap();
+    assert_eq!(state["status"], "playing");
+    assert_eq!(state["current"]["id"], "a");
+    assert_eq!(mcp_up_next(&state), ["b"]);
+}
+
+#[tokio::test]
+async fn mcp_play_songs_shuffled_keeps_all() {
+    let services = services();
+    for id in ["a", "b", "c"] {
+        services.history.record(&song(id, id)).unwrap();
+    }
+    let ctx = mcp_ctx(services);
+    let out = mcp_call(
+        &ctx,
+        "play",
+        json!({"songIds": mcp_ids(&["a", "b", "c"]), "shuffle": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["count"], 3);
+    let state = mcp_call(&ctx, "now_playing", json!({})).await.unwrap();
+    let mut all = mcp_up_next(&state);
+    all.push(state["current"]["id"].as_str().unwrap().to_owned());
+    all.sort();
+    assert_eq!(all, ["a", "b", "c"]);
+    assert_eq!(out["first"]["id"], state["current"]["id"]);
+}
+
+#[tokio::test]
+async fn mcp_play_empty_or_unknown_playlist_is_error() {
+    let services = services();
+    let ctx = mcp_ctx(services);
+    let err = mcp_call(&ctx, "play", json!({"playlistId": "nope"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err, "no playlist nope");
+    let empty = ctx.services.playlists.create("E", vec![]).unwrap();
+    let err = mcp_call(&ctx, "play", json!({"playlistId": empty.id}))
+        .await
+        .unwrap_err();
+    assert_eq!(err, format!("playlist {} has no songs", empty.id));
+}
+
+#[tokio::test]
+async fn mcp_add_to_queue_next_and_end() {
+    let services = services();
+    for id in ["a", "b", "c"] {
+        services.history.record(&song(id, id)).unwrap();
+    }
+    let ctx = mcp_ctx(services);
+    mcp_call(&ctx, "play", json!({"songIds": ["a"]}))
+        .await
+        .unwrap();
+    let out = mcp_call(&ctx, "add_to_queue", json!({"songIds": ["b"], "at": "end"}))
+        .await
+        .unwrap();
+    assert_eq!(out, json!({"added": 1}));
+    mcp_call(
+        &ctx,
+        "add_to_queue",
+        json!({"songIds": ["c"], "at": "next"}),
+    )
+    .await
+    .unwrap();
+    let state = mcp_call(&ctx, "now_playing", json!({})).await.unwrap();
+    assert_eq!(mcp_up_next(&state), ["c", "b"]);
+    let err = mcp_call(
+        &ctx,
+        "add_to_queue",
+        json!({"songIds": ["b"], "at": "soon"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("at"), "{err}");
+}
+
+#[tokio::test]
+async fn mcp_pause_resume_report_state() {
+    let services = services();
+    services.history.record(&song("a", "A")).unwrap();
+    let ctx = mcp_ctx(services);
+    mcp_call(&ctx, "play", json!({"songIds": ["a"]}))
+        .await
+        .unwrap();
+    let paused = mcp_call(&ctx, "pause", json!({})).await.unwrap();
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(paused["current"]["id"], "a");
+    let resumed = mcp_call(&ctx, "resume", json!({})).await.unwrap();
+    assert_eq!(resumed["status"], "playing");
+}
+
+#[tokio::test(start_paused = true)]
+async fn mcp_skip_and_previous() {
+    let services = services();
+    for id in ["a", "b"] {
+        services.history.record(&song(id, id)).unwrap();
+    }
+    let ctx = mcp_ctx(services);
+    mcp_call(&ctx, "play", json!({"songIds": ["a", "b"]}))
+        .await
+        .unwrap();
+    let skipped = mcp_call(&ctx, "skip", json!({})).await.unwrap();
+    assert_eq!(skipped["current"]["id"], "b");
+    let back = mcp_call(&ctx, "previous", json!({})).await.unwrap();
+    assert_eq!(back["current"]["id"], "a");
+}
+
+#[tokio::test]
+async fn mcp_skip_with_nothing_playing_is_error() {
+    let ctx = mcp_ctx(services());
+    for tool in ["skip", "previous"] {
+        let err = mcp_call(&ctx, tool, json!({})).await.unwrap_err();
+        assert_eq!(err, "nothing is playing");
+    }
+}
+
+#[tokio::test]
+async fn mcp_now_playing_ids_can_be_saved_as_playlist() {
+    let services = services();
+    let app = app_from(services.clone());
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/queue/play",
+        Some(json!({ "songs": [song("fresh1", "Fresh One"), song("fresh2", "Fresh Two")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ctx = mcp_ctx(services.clone());
+    let state = mcp_call(&ctx, "now_playing", Value::Null).await.unwrap();
+    let current = state["current"]["id"].as_str().unwrap().to_owned();
+    let next = mcp_up_next(&state);
+    let mut ids = vec![current];
+    ids.extend(next);
+    let out = mcp_call(
+        &ctx,
+        "create_playlist",
+        json!({"name": "Queue", "songIds": ids}),
+    )
+    .await
+    .unwrap();
+    let playlist = services.playlists.get(out["id"].as_str().unwrap()).unwrap();
+    let titles: Vec<&str> = playlist.songs.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["Fresh One", "Fresh Two"]);
+}
+
+// ---- MCP endpoint ----
+
+fn mcp_app(services: Services) -> Router {
+    pinson::mcp::router(services)
+}
+
+/// POSTs raw bytes to /mcp with optional extra headers; returns status, content type and body.
+async fn mcp_raw(
+    app: &Router,
+    method: &str,
+    body: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, Option<String>, axum::http::HeaderMap, Vec<u8>) {
+    let mut req = Request::builder().method(method).uri("/mcp");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let map = res.headers().clone();
+    let ct = map
+        .get(header::CONTENT_TYPE)
+        .map(|v| v.to_str().unwrap().to_owned());
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, ct, map, bytes.to_vec())
+}
+
+/// POSTs a JSON-RPC body; asserts 200 + application/json and returns the reply.
+async fn mcp(app: &Router, body: Value) -> Value {
+    mcp_text(app, &body.to_string()).await
+}
+
+async fn mcp_text(app: &Router, body: &str) -> Value {
+    let (status, ct, _, bytes) = mcp_raw(app, "POST", body, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ct.as_deref(), Some("application/json"));
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn rpc(id: i64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+#[tokio::test]
+async fn mcp_initialize_echoes_known_version() {
+    let app = mcp_app(services());
+    let known = mcp(
+        &app,
+        rpc(1, "initialize", json!({"protocolVersion": "2025-03-26"})),
+    )
+    .await;
+    assert_eq!(known["id"], 1);
+    assert_eq!(known["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(known["result"]["serverInfo"]["name"], "pinson");
+    assert!(known["result"]["capabilities"]["tools"].is_object());
+    assert!(
+        !known["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .is_empty()
+    );
+    let unknown = mcp(
+        &app,
+        rpc(2, "initialize", json!({"protocolVersion": "1999-01-01"})),
+    )
+    .await;
+    assert_eq!(
+        unknown["result"]["protocolVersion"],
+        pinson::mcp::PROTOCOL_VERSIONS[0]
+    );
+    let ping = mcp(&app, rpc(3, "ping", json!({}))).await;
+    assert_eq!(ping["result"], json!({}));
+}
+
+#[tokio::test]
+async fn mcp_tools_list_has_all_tools() {
+    let app = mcp_app(services());
+    let reply = mcp(&app, rpc(1, "tools/list", json!({}))).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    let mut want = vec![
+        "recent_plays",
+        "listening_stats",
+        "search_songs",
+        "list_playlists",
+        "get_playlist",
+        "now_playing",
+        "create_playlist",
+        "add_to_playlist",
+        "rename_playlist",
+        "play",
+        "add_to_queue",
+        "pause",
+        "resume",
+        "skip",
+        "previous",
+    ];
+    want.sort_unstable();
+    assert_eq!(names, want);
+    for t in tools {
+        assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
+        assert!(t["description"].as_str().is_some_and(|d| !d.is_empty()));
+    }
+    let find = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap();
+    assert_eq!(find("play")["annotations"]["destructiveHint"], true);
+    assert_eq!(find("recent_plays")["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        find("create_playlist")["annotations"]["readOnlyHint"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn mcp_round_trip_creates_playlist() {
+    let searcher = Arc::new(FakeSearcher {
+        results: Some(vec![song("s1", "One"), song("s2", "Two")]),
+        ..Default::default()
+    });
+    let services = services_with(searcher, Favorites::in_memory());
+    let app = mcp_app(services.clone());
+    let found = mcp(
+        &app,
+        rpc(
+            1,
+            "tools/call",
+            json!({"name": "search_songs", "arguments": {"query": "x"}}),
+        ),
+    )
+    .await;
+    assert_eq!(found["result"]["isError"], false);
+    let text = found["result"]["content"][0]["text"].as_str().unwrap();
+    let parsed: Value = serde_json::from_str(text).unwrap();
+    let ids: Vec<Value> = parsed["songs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].clone())
+        .collect();
+    let made = mcp(
+        &app,
+        rpc(
+            2,
+            "tools/call",
+            json!({"name": "create_playlist", "arguments": {"name": "Mix", "songIds": ids}}),
+        ),
+    )
+    .await;
+    assert_eq!(made["result"]["isError"], false);
+    let (status, body) = send(&router(services), "GET", "/api/playlists", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.to_string().contains("Mix"));
+}
+
+#[tokio::test]
+async fn mcp_tool_failure_is_result_not_rpc_error() {
+    let app = mcp_app(services());
+    let reply = mcp(
+        &app,
+        rpc(
+            1,
+            "tools/call",
+            json!({"name": "create_playlist", "arguments": {"name": "X", "songIds": ["nope"]}}),
+        ),
+    )
+    .await;
+    assert_eq!(reply["result"]["isError"], true);
+    assert!(reply.get("error").is_none());
+    assert!(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("nope")
+    );
+}
+
+#[tokio::test]
+async fn mcp_unknown_tool_and_missing_name() {
+    let app = mcp_app(services());
+    let unknown = mcp(&app, rpc(1, "tools/call", json!({"name": "teleport"}))).await;
+    assert_eq!(unknown["result"]["isError"], true);
+    assert!(unknown.get("error").is_none());
+    let missing = mcp(&app, rpc(2, "tools/call", json!({"arguments": {}}))).await;
+    assert_eq!(missing["error"]["code"], -32602);
+    let no_params = mcp(
+        &app,
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call"}),
+    )
+    .await;
+    assert_eq!(no_params["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn mcp_bad_requests() {
+    let app = mcp_app(services());
+    let parse = mcp_text(&app, "not json").await;
+    assert_eq!(parse["error"]["code"], -32700);
+    assert_eq!(parse["id"], Value::Null);
+    for body in [
+        "[]",
+        r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#,
+        r#"{"jsonrpc":"2.0","id":1}"#,
+    ] {
+        let reply = mcp_text(&app, body).await;
+        assert_eq!(reply["error"]["code"], -32600, "{body}");
+    }
+    let with_id = mcp_text(&app, r#"{"jsonrpc":"2.0","id":7}"#).await;
+    assert_eq!(with_id["id"], 7);
+    let unknown = mcp(&app, rpc(4, "resources/list", json!({}))).await;
+    assert_eq!(unknown["error"]["code"], -32601);
+    assert_eq!(unknown["id"], 4);
+}
+
+#[tokio::test]
+async fn mcp_notification_gets_202() {
+    let app = mcp_app(services());
+    let body = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
+    let (status, _, _, bytes) = mcp_raw(&app, "POST", &body, &[]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert!(bytes.is_empty());
+    let response = json!({"jsonrpc": "2.0", "id": 1, "result": {}}).to_string();
+    let (status, _, _, bytes) = mcp_raw(&app, "POST", &response, &[]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert!(bytes.is_empty());
+}
+
+#[tokio::test]
+async fn mcp_origin_is_refused() {
+    let app = mcp_app(services());
+    let body = rpc(1, "ping", json!({})).to_string();
+    let (status, _, _, bytes) = mcp_raw(
+        &app,
+        "POST",
+        &body,
+        &[("origin", "http://192.168.1.100:8082")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(bytes, b"browser requests are not allowed");
+    let (status, _, _, _) = mcp_raw(&app, "POST", &body, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn mcp_get_is_405() {
+    let app = mcp_app(services());
+    for method in ["GET", "DELETE"] {
+        let (status, _, headers, _) = mcp_raw(&app, method, "", &[]).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(headers.get(header::ALLOW).unwrap(), "POST");
+    }
+}

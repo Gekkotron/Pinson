@@ -19,6 +19,7 @@ Pinson (French for chaffinch, as in *gai comme un pinson*) is a small house musi
 - Health page: shows whether YouTube playback works (a one-tap check), the yt-dlp, ffmpeg and deno versions, and the recent warnings and errors, and updates yt-dlp from the phone.
 - Stores your own playlists (create, rename, reorder, save an album as a playlist).
 - Shows synced lyrics from LRCLIB, with plain lyrics from LRCLIB or YouTube Music as a fallback.
+- Lets an AI assistant (Claude Code, Codex) read your listening history, build playlists and control playback; see [AI assistant (MCP)](#ai-assistant-mcp).
 - Plays the queue on the output you choose: this browser tab ("This device"), the home speakers through `nidoo-sound`, Snapcast clients, Chromecast devices, UPnP/DLNA renderers and Sonos speakers, AirPlay 1 speakers, a `/stream.mp3` link for VLC or a browser, this computer's sound card, or a log-only output for trying it out.
 
 ## Screenshots
@@ -246,6 +247,46 @@ Details are in the [Nidoo docs](https://github.com/Gekkotron/Nidoo/blob/main/doc
 ## Nidoo (MQTT)
 
 Pinson can be a media player for the Nidoo home hub: start it with `--mqtt-broker <host[:port]>` and the hub shows what is playing, tinted with the cover colour, and can play, pause, skip and "play <something>" by voice. It also publishes its outputs and playlists, and accepts a `play_playlist` command (playlist, shuffle, output, fade-in) so the hub can ring a wake-up alarm: an unknown playlist or output falls back to the Favorites or the current output. It uses Home Assistant-style MQTT discovery. Without a broker, MQTT stays off. Topics, payloads and commands are in [docs/api.md](docs/api.md#mqtt).
+
+## AI assistant (MCP)
+
+Pinson has an MCP endpoint, `POST /mcp`, so an AI assistant can look at what you listen to, search for songs, build playlists and control playback. Ask it for "a playlist of my most played songs this month" and it creates one. The Health page has a "Connect an AI assistant" card with the address to copy.
+
+Add it to Claude Code or Codex, with Pinson's address in place of `<pinson-address>`:
+
+```sh
+claude mcp add --transport http pinson http://<pinson-address>:8082/mcp
+codex mcp add pinson --url http://<pinson-address>:8082/mcp
+```
+
+Works from a computer on the same network as Pinson. The Claude phone and web apps cannot reach it.
+
+Pinson has no sign-in, so anyone on the network can use the endpoint. Requests from a web page (any request with an `Origin` header) are refused.
+
+The assistant gets 15 tools.
+
+Listening:
+
+- `recent_plays`: what you played, newest first, with an optional text filter.
+- `listening_stats`: play counts, listening time, top songs, top artists and plays by hour, for a week, month, year or all time.
+- `search_songs`: find songs by title and artist.
+
+Playlists:
+
+- `list_playlists`: your playlists.
+- `get_playlist`: one playlist with its songs.
+- `create_playlist`: make a playlist from songs.
+- `add_to_playlist`: append songs to a playlist.
+- `rename_playlist`: rename a playlist.
+
+Playback:
+
+- `now_playing`: what is playing and what is up next.
+- `play`: play a playlist or some songs now, optionally shuffled. This replaces the queue.
+- `add_to_queue`: queue songs next or at the end.
+- `pause`, `resume`, `skip`, `previous`.
+
+Songs are passed by ID only, and an ID must be one Pinson has seen: a song you played, favorited or put in a playlist, or one `search_songs` or `now_playing` returned since the server started. An unknown ID fails the whole call and nothing changes. Songs and artists you hid are left out of `recent_plays` and `listening_stats`. The assistant cannot delete playlists or songs, seek, change the volume or choose the output. Details are in [docs/api.md](docs/api.md#mcp).
 
 ## Tests
 
