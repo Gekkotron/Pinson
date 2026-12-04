@@ -236,6 +236,14 @@ fn now_playing(ctx: &Ctx) -> Value {
         Status::Paused => "paused",
         Status::Stopped => "stopped",
     };
+    // Queued songs may be in no source yet; remember them so their IDs can be saved.
+    let known: Vec<Song> = view
+        .current
+        .iter()
+        .chain(view.upcoming.iter())
+        .map(|e| e.song.clone())
+        .collect();
+    ctx.seen.remember(&known);
     json!({
         "status": status,
         "current": view.current.as_ref().map(|e| compact(&e.song)),
@@ -437,7 +445,7 @@ pub fn definitions() -> Value {
         ),
         tool(
             "create_playlist",
-            "Creates a playlist from songs, in the order given. IDs must come from recent_plays, listening_stats, search_songs or get_playlist.",
+            "Creates a playlist from songs, in the order given. IDs must come from recent_plays, listening_stats, search_songs, now_playing or get_playlist.",
             json!({
                 "name": { "type": "string", "description": "Playlist name." },
                 "songIds": song_ids("Song IDs, in playlist order.")
@@ -448,7 +456,7 @@ pub fn definitions() -> Value {
         ),
         tool(
             "add_to_playlist",
-            "Appends songs to an existing playlist; songs already in it are skipped. IDs must come from recent_plays, listening_stats, search_songs or get_playlist.",
+            "Appends songs to an existing playlist; songs already in it are skipped. IDs must come from recent_plays, listening_stats, search_songs, now_playing or get_playlist.",
             json!({
                 "id": { "type": "string", "description": "Playlist ID from list_playlists." },
                 "songIds": song_ids("Song IDs to append.")

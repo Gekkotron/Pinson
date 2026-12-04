@@ -5448,7 +5448,7 @@ async fn mcp_pause_resume_report_state() {
     assert_eq!(resumed["status"], "playing");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mcp_skip_and_previous() {
     let services = services();
     for id in ["a", "b"] {
@@ -5471,6 +5471,36 @@ async fn mcp_skip_with_nothing_playing_is_error() {
         let err = mcp_call(&ctx, tool, json!({})).await.unwrap_err();
         assert_eq!(err, "nothing is playing");
     }
+}
+
+#[tokio::test]
+async fn mcp_now_playing_ids_can_be_saved_as_playlist() {
+    let services = services();
+    let app = app_from(services.clone());
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/queue/play",
+        Some(json!({ "songs": [song("fresh1", "Fresh One"), song("fresh2", "Fresh Two")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ctx = mcp_ctx(services.clone());
+    let state = mcp_call(&ctx, "now_playing", Value::Null).await.unwrap();
+    let current = state["current"]["id"].as_str().unwrap().to_owned();
+    let next = mcp_up_next(&state);
+    let mut ids = vec![current];
+    ids.extend(next);
+    let out = mcp_call(
+        &ctx,
+        "create_playlist",
+        json!({"name": "Queue", "songIds": ids}),
+    )
+    .await
+    .unwrap();
+    let playlist = services.playlists.get(out["id"].as_str().unwrap()).unwrap();
+    let titles: Vec<&str> = playlist.songs.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["Fresh One", "Fresh Two"]);
 }
 
 // ---- MCP endpoint ----

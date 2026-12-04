@@ -1992,13 +1992,13 @@ fun currentPositionMs(state: StateView, receivedAtMs: Long): Long =
 
 Methods: `initialize`, `ping`, `tools/list` and `tools/call`. Any other method gets JSON-RPC error `-32601`; unparseable JSON gets `-32700`; a request that is not an object gets `-32600`. `initialize` answers with the protocol version the client asked for if Pinson speaks it (`2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05`), else `2025-11-25`. It also returns `serverInfo` (`pinson` and its version), `capabilities` (`tools` only) and short `instructions` for the assistant.
 
-A tool that fails is not a JSON-RPC error: the `tools/call` reply has `isError: true` and a sentence in `content[0].text`. On success `content[0].text` is the JSON result shown below, as a string, and `isError` is `false`. Argument mistakes and unknown tool names fail the same way.
+A tool that fails is not a JSON-RPC error: the `tools/call` reply has `isError: true` and a sentence in `content[0].text`. On success `content[0].text` is the JSON result shown below, as a string, and `isError` is `false`. Argument mistakes and unknown tool names fail the same way (a missing `name` is the exception: JSON-RPC error `-32602`).
 
 ### Songs
 
 A song in a tool result is `{ "id", "title", "artists", "album", "duration" }`. `id` is the YouTube video ID and `duration` is in seconds. `album` and `duration` are left out when unknown. There is never an artwork URL.
 
-Songs are passed to tools by ID only (`songIds`: 1 to 500 strings). An ID must be one Pinson has seen: a song that was played, favorited, in a playlist, or returned by `search_songs` since the server started. An unknown ID fails the whole call and changes nothing; the error lists the unknown IDs. Repeated IDs count once, at their first position.
+Songs are passed to tools by ID only (`songIds`: 1 to 500 strings). An ID must be one Pinson has seen: a song that was played, favorited, in a playlist, or returned by `search_songs` or `now_playing` since the server started. An unknown ID fails the whole call and changes nothing; the error lists the unknown IDs. Repeated IDs count once, at their first position.
 
 Hidden songs and songs by hidden artists (see [`/api/hidden`](#get-apihidden)) are left out of `recent_plays` and `listening_stats`.
 
@@ -2028,7 +2028,7 @@ Playback:
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `now_playing` | none | `{ "status": "playing" or "paused" or "stopped", "current": song or null, "positionSecs", "upNext": [song] }` |
+| `now_playing` | none | `{ "status": "playing" or "paused" or "stopped", "current": song or null, "positionSecs", "upNext": [song] }`. The IDs it returns become known, so a queue can be saved as a playlist. |
 | `play` | `playlistId` or `songIds` (exactly one), `shuffle` (default false) | `{ "count", "first": song }`. Replaces the queue and starts now. |
 | `add_to_queue` | `songIds` (required), `at` (`next` or `end`, default `end`) | `{ "added" }`. Does not interrupt the current song. |
 | `pause`, `resume` | none | The `now_playing` result after the change. |

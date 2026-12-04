@@ -286,7 +286,7 @@ Playback:
 - `add_to_queue`: queue songs next or at the end.
 - `pause`, `resume`, `skip`, `previous`.
 
-Songs are passed by ID only, and an ID must be one Pinson has seen: a song you played, favorited or put in a playlist, or one `search_songs` returned since the server started. An unknown ID fails the whole call and nothing changes. Songs and artists you hid are left out of `recent_plays` and `listening_stats`. The assistant cannot delete playlists or songs, seek, change the volume or choose the output. Details are in [docs/api.md](docs/api.md#mcp).
+Songs are passed by ID only, and an ID must be one Pinson has seen: a song you played, favorited or put in a playlist, or one `search_songs` or `now_playing` returned since the server started. An unknown ID fails the whole call and nothing changes. Songs and artists you hid are left out of `recent_plays` and `listening_stats`. The assistant cannot delete playlists or songs, seek, change the volume or choose the output. Details are in [docs/api.md](docs/api.md#mcp).
 
 ## Tests
 
