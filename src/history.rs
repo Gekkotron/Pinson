@@ -47,6 +47,19 @@ impl History {
         })
     }
 
+    /// The song with this id if it was ever played. The catalog keeps one row per id, so
+    /// "newest" is that row as it stands now.
+    pub fn find(&self, video_id: &str) -> anyhow::Result<Option<Song>> {
+        self.db.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {CATALOG_SONG_COLUMNS} FROM history JOIN songs ON songs.id = song_id
+                 WHERE songs.video_id = ?1 ORDER BY history.id DESC LIMIT 1"
+            ))?;
+            let mut rows = stmt.query_map([video_id], |r| read_song(r, 0))?;
+            rows.next().transpose()
+        })
+    }
+
     /// The last `limit` plays, newest first; repeats are kept.
     pub fn recent(&self, limit: usize) -> anyhow::Result<Vec<Song>> {
         self.db.with(|c| {
@@ -172,6 +185,15 @@ mod tests {
         }
         assert_eq!(ids(&h.recent(10).unwrap()), ["A", "B", "A"]);
         assert_eq!(h.recent(2).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn find_returns_the_played_song_or_none() {
+        let h = History::new(Db::in_memory());
+        h.record(&song("a")).unwrap();
+        h.record(&song("a")).unwrap();
+        assert_eq!(h.find("a").unwrap().unwrap().title, "Title a");
+        assert_eq!(h.find("zz").unwrap(), None);
     }
 
     fn song_named(id: &str, title: &str, artists: &str) -> Song {

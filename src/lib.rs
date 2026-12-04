@@ -21,6 +21,7 @@ pub mod history;
 pub mod import;
 pub mod loudness;
 pub mod lyrics;
+pub mod mcp;
 pub mod mixes;
 pub mod moments;
 pub mod moods;
