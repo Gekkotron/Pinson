@@ -24,6 +24,7 @@ const card = (title, ...children) =>
 
 /** One command or address in a `<code>` with a Copy button (no clipboard on plain http: select the text instead). */
 function copyRow({ label, value }) {
+  const what = label === 'Address' ? 'address' : `${label} command`;
   const code = h('code', { class: 'health-code', text: value });
   const copy = async () => {
     try {
@@ -34,7 +35,10 @@ function copyRow({ label, value }) {
       toast('Press Ctrl+C / ⌘C to copy');
     }
   };
-  return row(label, h('div', { class: 'health-copy' }, code, h('button', { type: 'button', class: 'pill', onclick: copy }, 'Copy')));
+  const button = h('button', { type: 'button', class: 'pill', 'aria-label': `Copy ${what}`, onclick: copy }, 'Copy');
+  const r = row(label, h('div', { class: 'health-copy' }, code, button));
+  r.classList.add('connect-row'); // stacks label above the command on narrow screens
+  return r;
 }
 
 const connectCard = () =>
