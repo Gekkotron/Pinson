@@ -342,3 +342,186 @@ async fn add_to_queue(ctx: &Ctx, args: &Map<String, Value>) -> ToolResult {
     let outcome = ctx.services.player.add(songs, at).await?;
     Ok(json!({ "added": outcome.count }))
 }
+
+/// One tool of a tools/list reply.
+fn tool(
+    name: &str,
+    description: &str,
+    properties: Value,
+    required: &[&str],
+    read_only: bool,
+    destructive: bool,
+) -> Value {
+    let annotations = if read_only {
+        json!({ "readOnlyHint": true })
+    } else {
+        json!({ "readOnlyHint": false, "destructiveHint": destructive })
+    };
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": { "type": "object", "properties": properties, "required": required },
+        "annotations": annotations,
+    })
+}
+
+/// The `tools` array of a tools/list reply.
+pub fn definitions() -> Value {
+    let song_ids = |what: &str| {
+        json!({
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 1,
+            "maxItems": MAX_SONG_IDS,
+            "description": what,
+        })
+    };
+    json!([
+        tool(
+            "recent_plays",
+            "Lists what the listener played, newest first. Use it to learn their taste; pass nextBefore back as before to read older plays.",
+            json!({
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50, "description": "How many plays to return." },
+                "before": { "type": "integer", "description": "Cursor: only plays older than this playId (use nextBefore from the previous page)." },
+                "query": { "type": "string", "description": "Only plays whose title or artist matches this text." }
+            }),
+            &[],
+            true,
+            false
+        ),
+        tool(
+            "listening_stats",
+            "Summarises listening over a period: play counts, listening time, top songs, top artists and plays by hour of day.",
+            json!({
+                "period": { "type": "string", "enum": ["week", "month", "year", "all"], "default": "month", "description": "How far back to look." },
+                "tz": { "type": "string", "description": "IANA time zone for byHour, such as Europe/Paris. Defaults to UTC." }
+            }),
+            &[],
+            true,
+            false
+        ),
+        tool(
+            "search_songs",
+            "Finds songs by title and artist. Use it to get song IDs for create_playlist, add_to_playlist, play or add_to_queue.",
+            json!({
+                "query": { "type": "string", "description": "Title and artist, such as \"Daft Punk Around the World\"." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 10, "description": "How many songs to return." }
+            }),
+            &["query"],
+            true,
+            false
+        ),
+        tool(
+            "list_playlists",
+            "Lists the playlists with their IDs, names and song counts.",
+            json!({}),
+            &[],
+            true,
+            false
+        ),
+        tool(
+            "get_playlist",
+            "Returns one playlist with its songs, in order. Get the id from list_playlists.",
+            json!({ "id": { "type": "string", "description": "Playlist ID from list_playlists." } }),
+            &["id"],
+            true,
+            false
+        ),
+        tool(
+            "now_playing",
+            "Shows what is playing now: status, current song, position in seconds and the songs up next.",
+            json!({}),
+            &[],
+            true,
+            false
+        ),
+        tool(
+            "create_playlist",
+            "Creates a playlist from songs, in the order given. IDs must come from recent_plays, listening_stats, search_songs or get_playlist.",
+            json!({
+                "name": { "type": "string", "description": "Playlist name." },
+                "songIds": song_ids("Song IDs, in playlist order.")
+            }),
+            &["name", "songIds"],
+            false,
+            false
+        ),
+        tool(
+            "add_to_playlist",
+            "Appends songs to an existing playlist; songs already in it are skipped. IDs must come from recent_plays, listening_stats, search_songs or get_playlist.",
+            json!({
+                "id": { "type": "string", "description": "Playlist ID from list_playlists." },
+                "songIds": song_ids("Song IDs to append.")
+            }),
+            &["id", "songIds"],
+            false,
+            false
+        ),
+        tool(
+            "rename_playlist",
+            "Renames a playlist.",
+            json!({
+                "id": { "type": "string", "description": "Playlist ID from list_playlists." },
+                "name": { "type": "string", "description": "The new name." }
+            }),
+            &["id", "name"],
+            false,
+            false
+        ),
+        tool(
+            "play",
+            "Replaces the queue and starts playing now. Give either playlistId or songIds, not both. Use add_to_queue to keep what is playing.",
+            json!({
+                "playlistId": { "type": "string", "description": "Play this playlist (from list_playlists)." },
+                "songIds": song_ids("Play these songs instead of a playlist."),
+                "shuffle": { "type": "boolean", "default": false, "description": "Play in random order." }
+            }),
+            &[],
+            false,
+            true
+        ),
+        tool(
+            "add_to_queue",
+            "Adds songs to the queue without interrupting the current song.",
+            json!({
+                "songIds": song_ids("Song IDs to queue."),
+                "at": { "type": "string", "enum": ["next", "end"], "default": "end", "description": "Play them right after the current song, or at the end of the queue." }
+            }),
+            &["songIds"],
+            false,
+            false
+        ),
+        tool(
+            "pause",
+            "Pauses playback and returns the new state.",
+            json!({}),
+            &[],
+            false,
+            false
+        ),
+        tool(
+            "resume",
+            "Resumes paused playback and returns the new state.",
+            json!({}),
+            &[],
+            false,
+            false
+        ),
+        tool(
+            "skip",
+            "Skips to the next song and returns the new state.",
+            json!({}),
+            &[],
+            false,
+            false
+        ),
+        tool(
+            "previous",
+            "Goes back to the previous song and returns the new state.",
+            json!({}),
+            &[],
+            false,
+            false
+        ),
+    ])
+}

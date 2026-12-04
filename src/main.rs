@@ -247,7 +247,9 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
         tracing::info!("mqtt: {}:{} root {}", m.host, m.port, m.root);
         pinson::mqtt::spawn(m, services.clone())
     });
-    let app = pinson::api::router(services).merge(pinson::web::web_routes());
+    let app = pinson::api::router(services.clone())
+        .merge(pinson::mcp::router(services))
+        .merge(pinson::web::web_routes());
     let addr = SocketAddr::new(cfg.bind, cfg.port);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
