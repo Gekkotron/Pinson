@@ -2,7 +2,7 @@
 
 *Gekkotron · 2026-11-04*
 
-The server searches YouTube Music (songs, albums and playlists), keeps a "play next" queue, stores favorites and your own playlists, finds synced lyrics, and plays the queue through the home speakers. Your app calls HTTP routes to search, queue, and control playback. It reads live state from one WebSocket. A home hub can also control it over [MQTT](#mqtt).
+The server searches YouTube Music (songs, albums and playlists), keeps a "play next" queue, stores favorites and your own playlists, finds synced lyrics, and plays the queue through the home speakers. Your app calls HTTP routes to search, queue, and control playback. It reads live state from one WebSocket. A home hub can also control it over [MQTT](#mqtt), and an AI assistant over [MCP](#mcp).
 
 ## Basics
 
@@ -1976,6 +1976,65 @@ fun currentPositionMs(state: StateView, receivedAtMs: Long): Long =
 
 - On disconnect, reconnect with backoff: start at 1 s, double on each failure, cap at 10 s.
 - The first message after every connect is a full `state`, followed by a full `favorites` message and a full `playlists` message. You do not need a separate `GET /api/state`, `GET /api/favorites` or `GET /api/playlists`.
+
+## MCP
+
+`POST /mcp` lets an AI assistant (Claude Code, Codex and other MCP clients) read listening history, search songs, build playlists and control playback. It speaks MCP over JSON-RPC 2.0, with plain JSON replies. There is no authentication, like the rest of the API, so reach it only from the local network.
+
+### Transport
+
+| Request | Answer |
+|---|---|
+| `POST /mcp` with a JSON-RPC request | `200` with a JSON-RPC reply. |
+| `POST /mcp` with a notification (no `id`), or a response | `202`, no body. |
+| `POST /mcp` with any `Origin` header | `403`. Browsers always send `Origin`; this keeps web pages out. |
+| `GET /mcp`, `DELETE /mcp` | `405` with `Allow: POST`. There is no session and no event stream. |
+
+Methods: `initialize`, `ping`, `tools/list` and `tools/call`. Any other method gets JSON-RPC error `-32601`; unparseable JSON gets `-32700`; a request that is not an object gets `-32600`. `initialize` answers with the protocol version the client asked for if Pinson speaks it (`2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05`), else `2025-11-25`. It also returns `serverInfo` (`pinson` and its version), `capabilities` (`tools` only) and short `instructions` for the assistant.
+
+A tool that fails is not a JSON-RPC error: the `tools/call` reply has `isError: true` and a sentence in `content[0].text`. On success `content[0].text` is the JSON result shown below, as a string, and `isError` is `false`. Argument mistakes and unknown tool names fail the same way.
+
+### Songs
+
+A song in a tool result is `{ "id", "title", "artists", "album", "duration" }`. `id` is the YouTube video ID and `duration` is in seconds. `album` and `duration` are left out when unknown. There is never an artwork URL.
+
+Songs are passed to tools by ID only (`songIds`: 1 to 500 strings). An ID must be one Pinson has seen: a song that was played, favorited, in a playlist, or returned by `search_songs` since the server started. An unknown ID fails the whole call and changes nothing; the error lists the unknown IDs. Repeated IDs count once, at their first position.
+
+Hidden songs and songs by hidden artists (see [`/api/hidden`](#get-apihidden)) are left out of `recent_plays` and `listening_stats`.
+
+Not offered: deleting or reordering playlists or their songs, removing from the queue, seek, volume and output selection.
+
+### Tools
+
+Listening:
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `recent_plays` | `limit` (1 to 200, default 50), `before` (cursor, a `playId`), `query` (text matching title or artist), all optional | `{ "plays": [song + "playId", "playedAt"], "nextBefore"? }`. Newest first. Pass `nextBefore` back as `before` for older plays. A page can come back shorter than `limit` when hidden songs are left out. |
+| `listening_stats` | `period` (`week`, `month`, `year` or `all`; default `month`), `tz` (IANA name such as `Europe/Paris`; default UTC), both optional | `{ "period", "plays", "listenedSecs", "songs", "artists", "topSongs": [song + "plays"], "topArtists": [{ "name", "plays" }], "byHour" }`. `byHour` counts plays per hour of day in `tz`. |
+| `search_songs` | `query` (required, title and artist), `limit` (1 to 20, default 10) | `{ "songs": [song] }`. Searches YouTube Music, like [`/api/search`](#get-apisearch). The IDs it returns become known. |
+
+Playlists:
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `list_playlists` | none | `{ "playlists": [{ "id", "name", "songCount" }] }` |
+| `get_playlist` | `id` (required) | `{ "id", "name", "songs": [song] }`, in order. |
+| `create_playlist` | `name`, `songIds` (both required) | `{ "id", "name", "songCount" }`. Songs keep the order given. |
+| `add_to_playlist` | `id`, `songIds` (both required) | `{ "added", "skipped" }`. Songs already in the playlist are skipped. |
+| `rename_playlist` | `id`, `name` (both required) | `{ "id", "name" }` |
+
+Playback:
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `now_playing` | none | `{ "status": "playing" or "paused" or "stopped", "current": song or null, "positionSecs", "upNext": [song] }` |
+| `play` | `playlistId` or `songIds` (exactly one), `shuffle` (default false) | `{ "count", "first": song }`. Replaces the queue and starts now. |
+| `add_to_queue` | `songIds` (required), `at` (`next` or `end`, default `end`) | `{ "added" }`. Does not interrupt the current song. |
+| `pause`, `resume` | none | The `now_playing` result after the change. |
+| `skip`, `previous` | none | The `now_playing` result after the move. Fails with "nothing is playing" when nothing is. |
+
+A playlist that does not exist, an empty playlist given to `play`, and a blank or too long name fail with a sentence, like the matching `/api/playlists` routes.
 
 ## MQTT
 
