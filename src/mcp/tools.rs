@@ -4,15 +4,26 @@ use tokio::time::Instant;
 
 use serde_json::{Map, Value, json};
 
+use rand::seq::SliceRandom;
+
 use crate::player::Status;
+use crate::playlists::PlaylistError;
+use crate::queue::AddAt;
+use crate::song::Song;
 use crate::stats::Period;
 
 use super::Ctx;
-use super::songs::compact;
+use super::songs::{MAX_SONG_IDS, UnknownSongs, compact, resolve};
 
 /// Why a tool failed, as a sentence for the assistant.
 #[derive(Debug)]
 pub struct ToolError(pub String);
+
+impl From<PlaylistError> for ToolError {
+    fn from(e: PlaylistError) -> Self {
+        ToolError(e.to_string())
+    }
+}
 
 impl From<anyhow::Error> for ToolError {
     fn from(e: anyhow::Error) -> Self {
@@ -74,6 +85,27 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> ToolResult {
         "list_playlists" => Ok(list_playlists(ctx)),
         "get_playlist" => get_playlist(ctx, &args),
         "now_playing" => Ok(now_playing(ctx)),
+        "create_playlist" => create_playlist(ctx, &args).await,
+        "add_to_playlist" => add_to_playlist(ctx, &args).await,
+        "rename_playlist" => rename_playlist(ctx, &args),
+        "play" => play(ctx, &args).await,
+        "add_to_queue" => add_to_queue(ctx, &args).await,
+        "pause" => {
+            ctx.services.player.pause().await?;
+            Ok(now_playing(ctx))
+        }
+        "resume" => {
+            ctx.services.player.resume().await?;
+            Ok(now_playing(ctx))
+        }
+        "skip" => {
+            let moved = ctx.services.player.skip(None).await?;
+            moved_state(ctx, moved)
+        }
+        "previous" => {
+            let moved = ctx.services.player.previous(None).await?;
+            moved_state(ctx, moved)
+        }
         _ => Err(err(format!("unknown tool {name}"))),
     }
 }
@@ -210,4 +242,103 @@ fn now_playing(ctx: &Ctx) -> Value {
         "positionSecs": view.position_ms / 1000,
         "upNext": view.upcoming.iter().map(|e| compact(&e.song)).collect::<Vec<_>>(),
     })
+}
+
+/// `now_playing` after a skip or previous; `moved` false means nothing was playing.
+fn moved_state(ctx: &Ctx, moved: bool) -> ToolResult {
+    if moved {
+        Ok(now_playing(ctx))
+    } else {
+        Err(err("nothing is playing"))
+    }
+}
+
+/// Reads `songIds` (1..=MAX_SONG_IDS strings) and resolves them. Any unknown id fails
+/// the whole call, so nothing is changed by a half-known list.
+async fn songs_arg(ctx: &Ctx, args: &Map<String, Value>) -> Result<Vec<Song>, ToolError> {
+    let bad = || {
+        err(format!(
+            "songIds must be a list of 1 to {MAX_SONG_IDS} song IDs"
+        ))
+    };
+    let ids = args
+        .get("songIds")
+        .and_then(Value::as_array)
+        .filter(|a| (1..=MAX_SONG_IDS).contains(&a.len()))
+        .ok_or_else(bad)?
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<Vec<String>>>()
+        .ok_or_else(bad)?;
+    match resolve(ctx, &ids).await? {
+        Ok(songs) => Ok(songs),
+        Err(UnknownSongs(unknown)) => Err(err(format!(
+            "unknown song IDs: {}. Find them with search_songs first; nothing was changed.",
+            unknown.join(", ")
+        ))),
+    }
+}
+
+async fn create_playlist(ctx: &Ctx, args: &Map<String, Value>) -> ToolResult {
+    let name = req_str(args, "name")?;
+    let songs = songs_arg(ctx, args).await?;
+    let playlist = ctx.services.playlists.create(name, songs)?;
+    Ok(json!({
+        "id": playlist.id,
+        "name": playlist.name,
+        "songCount": playlist.songs.len(),
+    }))
+}
+
+async fn add_to_playlist(ctx: &Ctx, args: &Map<String, Value>) -> ToolResult {
+    let id = req_str(args, "id")?;
+    let songs = songs_arg(ctx, args).await?;
+    let outcome = ctx.services.playlists.add_songs(id, songs)?;
+    Ok(json!({ "added": outcome.added, "skipped": outcome.skipped }))
+}
+
+fn rename_playlist(ctx: &Ctx, args: &Map<String, Value>) -> ToolResult {
+    let id = req_str(args, "id")?;
+    let name = req_str(args, "name")?;
+    let playlist = ctx.services.playlists.rename(id, name)?;
+    Ok(json!({ "id": playlist.id, "name": playlist.name }))
+}
+
+async fn play(ctx: &Ctx, args: &Map<String, Value>) -> ToolResult {
+    let playlist_id = opt_str(args, "playlistId")?;
+    let has_ids = args.get("songIds").is_some_and(|v| !v.is_null());
+    let mut songs = match (playlist_id, has_ids) {
+        (Some(id), false) => {
+            let playlist = ctx
+                .services
+                .playlists
+                .get(id)
+                .ok_or_else(|| err(format!("no playlist {id}")))?;
+            if playlist.songs.is_empty() {
+                return Err(err(format!("playlist {id} has no songs")));
+            }
+            playlist.songs
+        }
+        (None, true) => songs_arg(ctx, args).await?,
+        _ => return Err(err("give either playlistId or songIds")),
+    };
+    match args.get("shuffle") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => songs.shuffle(&mut rand::rng()),
+        Some(_) => return Err(err("shuffle must be true or false")),
+    }
+    let first = compact(&songs[0]);
+    let count = ctx.services.player.play_all(songs).await?;
+    Ok(json!({ "count": count, "first": first }))
+}
+
+async fn add_to_queue(ctx: &Ctx, args: &Map<String, Value>) -> ToolResult {
+    let at = match opt_str(args, "at")? {
+        None | Some("end") => AddAt::End,
+        Some("next") => AddAt::Next,
+        Some(_) => return Err(err("at must be \"next\" or \"end\"")),
+    };
+    let songs = songs_arg(ctx, args).await?;
+    let outcome = ctx.services.player.add(songs, at).await?;
+    Ok(json!({ "added": outcome.count }))
 }

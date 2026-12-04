@@ -5149,3 +5149,321 @@ async fn mcp_unknown_tool() {
     let err = mcp_call(&ctx, "nope", json!({})).await.unwrap_err();
     assert!(err.contains("unknown tool"), "{err}");
 }
+
+fn mcp_ids(songs: &[&str]) -> Value {
+    json!(songs)
+}
+
+fn mcp_up_next(state: &Value) -> Vec<String> {
+    state["upNext"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn mcp_create_playlist_from_search_ids() {
+    let with_art = |id: &str, title: &str| Song {
+        artwork_url: Some(format!("https://img/{id}.jpg")),
+        ..song(id, title)
+    };
+    let searcher = Arc::new(FakeSearcher {
+        results: Some(vec![with_art("s1", "One"), with_art("s2", "Two")]),
+        ..Default::default()
+    });
+    let services = services_with(searcher, Favorites::in_memory());
+    let ctx = mcp_ctx(services.clone());
+    mcp_call(&ctx, "search_songs", json!({"query": "x"}))
+        .await
+        .unwrap();
+    let made = mcp_call(
+        &ctx,
+        "create_playlist",
+        json!({"name": "Mix", "songIds": ["s2", "s1"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(made["name"], "Mix");
+    assert_eq!(made["songCount"], 2);
+    let id = made["id"].as_str().unwrap();
+    let (status, body) = send(
+        &app_from(services),
+        "GET",
+        &format!("/api/playlists/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let songs = body["songs"].as_array().unwrap();
+    assert_eq!(songs[0]["videoId"], "s2");
+    assert_eq!(songs[0]["title"], "Two");
+    assert_eq!(songs[0]["artists"], "Daft Punk");
+    assert_eq!(songs[0]["artworkUrl"], "https://img/s2.jpg");
+    assert_eq!(songs[1]["videoId"], "s1");
+}
+
+#[tokio::test]
+async fn mcp_create_playlist_unknown_id_saves_nothing() {
+    let services = services();
+    services.history.record(&song("known", "Known")).unwrap();
+    let ctx = mcp_ctx(services.clone());
+    let err = mcp_call(
+        &ctx,
+        "create_playlist",
+        json!({"name": "Mix", "songIds": ["known", "nope"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "unknown song IDs: nope. Find them with search_songs first; nothing was changed."
+    );
+    assert!(services.playlists.list().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_song_ids_bounds() {
+    let services = services();
+    let ctx = mcp_ctx(services.clone());
+    let too_many: Vec<String> = (0..501).map(|i| format!("id{i}")).collect();
+    for bad in [json!([]), json!(too_many), json!("abc"), json!([1])] {
+        let err = mcp_call(
+            &ctx,
+            "create_playlist",
+            json!({"name": "Mix", "songIds": bad}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("songIds"), "{err}");
+    }
+    let err = mcp_call(&ctx, "create_playlist", json!({"name": "Mix"}))
+        .await
+        .unwrap_err();
+    assert!(err.contains("songIds"), "{err}");
+    assert!(services.playlists.list().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_create_playlist_bad_name() {
+    let services = services();
+    services.history.record(&song("a", "A")).unwrap();
+    let ctx = mcp_ctx(services.clone());
+    for name in ["   ".to_owned(), "x".repeat(101)] {
+        assert!(
+            mcp_call(
+                &ctx,
+                "create_playlist",
+                json!({"name": name, "songIds": ["a"]})
+            )
+            .await
+            .is_err()
+        );
+    }
+    assert!(services.playlists.list().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_add_to_playlist_counts_skipped() {
+    let services = services();
+    services.history.record(&song("a", "A")).unwrap();
+    services.history.record(&song("b", "B")).unwrap();
+    let made = services
+        .playlists
+        .create("P", vec![song("a", "A")])
+        .unwrap();
+    let ctx = mcp_ctx(services.clone());
+    let out = mcp_call(
+        &ctx,
+        "add_to_playlist",
+        json!({"id": made.id, "songIds": ["a", "b"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, json!({"added": 1, "skipped": 1}));
+    assert_eq!(services.playlists.get(&made.id).unwrap().songs.len(), 2);
+    let err = mcp_call(
+        &ctx,
+        "add_to_playlist",
+        json!({"id": "nope", "songIds": ["a"]}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("nope"), "{err}");
+}
+
+#[tokio::test]
+async fn mcp_rename_playlist() {
+    let services = services();
+    let made = services
+        .playlists
+        .create("Old", vec![song("a", "A")])
+        .unwrap();
+    let ctx = mcp_ctx(services.clone());
+    let out = mcp_call(
+        &ctx,
+        "rename_playlist",
+        json!({"id": made.id, "name": "  New  "}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, json!({"id": made.id, "name": "New"}));
+    assert_eq!(services.playlists.get(&made.id).unwrap().name, "New");
+    assert!(
+        mcp_call(&ctx, "rename_playlist", json!({"id": made.id, "name": " "}))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn mcp_rename_unknown_playlist() {
+    let ctx = mcp_ctx(services());
+    let err = mcp_call(&ctx, "rename_playlist", json!({"id": "nope", "name": "X"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err, "no playlist nope");
+}
+
+#[tokio::test]
+async fn mcp_play_needs_exactly_one_source() {
+    let services = services();
+    services.history.record(&song("a", "A")).unwrap();
+    let made = services
+        .playlists
+        .create("P", vec![song("a", "A")])
+        .unwrap();
+    let ctx = mcp_ctx(services);
+    for args in [json!({}), json!({"playlistId": made.id, "songIds": ["a"]})] {
+        let err = mcp_call(&ctx, "play", args).await.unwrap_err();
+        assert_eq!(err, "give either playlistId or songIds");
+    }
+    let state = mcp_call(&ctx, "now_playing", json!({})).await.unwrap();
+    assert_eq!(state["status"], "stopped");
+}
+
+#[tokio::test]
+async fn mcp_play_playlist_then_now_playing() {
+    let services = services();
+    let made = services
+        .playlists
+        .create("P", vec![song("a", "A"), song("b", "B")])
+        .unwrap();
+    let ctx = mcp_ctx(services);
+    let out = mcp_call(&ctx, "play", json!({"playlistId": made.id}))
+        .await
+        .unwrap();
+    assert_eq!(out["count"], 2);
+    assert_eq!(out["first"]["id"], "a");
+    let state = mcp_call(&ctx, "now_playing", json!({})).await.unwrap();
+    assert_eq!(state["status"], "playing");
+    assert_eq!(state["current"]["id"], "a");
+    assert_eq!(mcp_up_next(&state), ["b"]);
+}
+
+#[tokio::test]
+async fn mcp_play_songs_shuffled_keeps_all() {
+    let services = services();
+    for id in ["a", "b", "c"] {
+        services.history.record(&song(id, id)).unwrap();
+    }
+    let ctx = mcp_ctx(services);
+    let out = mcp_call(
+        &ctx,
+        "play",
+        json!({"songIds": mcp_ids(&["a", "b", "c"]), "shuffle": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["count"], 3);
+    let state = mcp_call(&ctx, "now_playing", json!({})).await.unwrap();
+    let mut all = mcp_up_next(&state);
+    all.push(state["current"]["id"].as_str().unwrap().to_owned());
+    all.sort();
+    assert_eq!(all, ["a", "b", "c"]);
+    assert_eq!(out["first"]["id"], state["current"]["id"]);
+}
+
+#[tokio::test]
+async fn mcp_play_empty_or_unknown_playlist_is_error() {
+    let services = services();
+    let ctx = mcp_ctx(services);
+    let err = mcp_call(&ctx, "play", json!({"playlistId": "nope"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err, "no playlist nope");
+}
+
+#[tokio::test]
+async fn mcp_add_to_queue_next_and_end() {
+    let services = services();
+    for id in ["a", "b", "c"] {
+        services.history.record(&song(id, id)).unwrap();
+    }
+    let ctx = mcp_ctx(services);
+    mcp_call(&ctx, "play", json!({"songIds": ["a"]}))
+        .await
+        .unwrap();
+    let out = mcp_call(&ctx, "add_to_queue", json!({"songIds": ["b"], "at": "end"}))
+        .await
+        .unwrap();
+    assert_eq!(out, json!({"added": 1}));
+    mcp_call(
+        &ctx,
+        "add_to_queue",
+        json!({"songIds": ["c"], "at": "next"}),
+    )
+    .await
+    .unwrap();
+    let state = mcp_call(&ctx, "now_playing", json!({})).await.unwrap();
+    assert_eq!(mcp_up_next(&state), ["c", "b"]);
+    let err = mcp_call(
+        &ctx,
+        "add_to_queue",
+        json!({"songIds": ["b"], "at": "soon"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("at"), "{err}");
+}
+
+#[tokio::test]
+async fn mcp_pause_resume_report_state() {
+    let services = services();
+    services.history.record(&song("a", "A")).unwrap();
+    let ctx = mcp_ctx(services);
+    mcp_call(&ctx, "play", json!({"songIds": ["a"]}))
+        .await
+        .unwrap();
+    let paused = mcp_call(&ctx, "pause", json!({})).await.unwrap();
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(paused["current"]["id"], "a");
+    let resumed = mcp_call(&ctx, "resume", json!({})).await.unwrap();
+    assert_eq!(resumed["status"], "playing");
+}
+
+#[tokio::test]
+async fn mcp_skip_and_previous() {
+    let services = services();
+    for id in ["a", "b"] {
+        services.history.record(&song(id, id)).unwrap();
+    }
+    let ctx = mcp_ctx(services);
+    mcp_call(&ctx, "play", json!({"songIds": ["a", "b"]}))
+        .await
+        .unwrap();
+    let skipped = mcp_call(&ctx, "skip", json!({})).await.unwrap();
+    assert_eq!(skipped["current"]["id"], "b");
+    let back = mcp_call(&ctx, "previous", json!({})).await.unwrap();
+    assert_eq!(back["current"]["id"], "a");
+}
+
+#[tokio::test]
+async fn mcp_skip_with_nothing_playing_is_error() {
+    let ctx = mcp_ctx(services());
+    for tool in ["skip", "previous"] {
+        let err = mcp_call(&ctx, tool, json!({})).await.unwrap_err();
+        assert_eq!(err, "nothing is playing");
+    }
+}
