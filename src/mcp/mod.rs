@@ -1,6 +1,7 @@
 //! MCP endpoint: lets an AI assistant read listening history and manage playlists.
 
 pub mod songs;
+pub mod tools;
 
 /// What every tool needs: the shared services and the songs seen in earlier tool results.
 #[derive(Clone)]
