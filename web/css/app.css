@@ -1514,7 +1514,42 @@ body.has-player .toast { bottom: calc(var(--tab-h) + var(--mini-h) + var(--safe-
 .page-search[data-kind="playlists"] .search-section[data-kind="playlists"] { display: block; }
 .search-section .section-label { display: none; }
 .search-status { padding: 24px 4px; color: var(--text-2); font-size: 14px; }
-.search-error { color: var(--danger); }
+.search-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin: 16px 0;
+  padding: 32px 24px 24px;
+  border-radius: 16px;
+  background: var(--surface);
+  text-align: center;
+}
+.search-error-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  margin-bottom: 8px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+.search-error-title { font-family: var(--font-title); font-size: 18px; font-weight: 600; }
+.search-error-text { max-width: 360px; color: var(--text-2); font-size: 14px; }
+.search-error .pill { margin-top: 12px; }
+.search-error-detail { max-width: 100%; margin-top: 12px; color: var(--text-2); font-size: 12px; }
+.search-error-detail summary { cursor: pointer; }
+.search-error-detail code {
+  display: block;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgb(var(--ov) / 6%);
+  font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
 .page-search .tile-grid { padding-top: 8px; }
 
 @media (min-width: 900px) {
