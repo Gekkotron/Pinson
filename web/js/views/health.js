@@ -1,7 +1,8 @@
-// Health (`#/health`): playback check, yt-dlp version + update, server facts, recent problems.
+// Health (`#/health`): playback check, yt-dlp version + update, server facts, recent problems, backup.
 // The server does the checking and updating; this page paints GET /api/health and polls while an update runs.
 
-import { health, healthCheck, updateYtDlp } from '../api.js';
+import { BACKUP_URL, health, healthCheck, restoreBackup, updateYtDlp } from '../api.js';
+import { restoreSummary } from '../backup-format.js';
 import { formatUptime, isNewer, relativeTime } from '../health-format.js';
 import { icon } from '../icons.js';
 import { connectInfo } from '../mcp-connect.js';
@@ -48,6 +49,51 @@ const connectCard = () =>
     ...connectInfo(window.location.origin).map(copyRow),
     h('p', { class: 'health-muted', text: 'Works from a computer on the same network as Pinson.' }),
   );
+
+/** Download a backup file, or merge one back in (restoring adds what is missing, never removes). */
+function backupCard() {
+  let busy = false;
+  const result = h('div', { class: 'health-result', role: 'status' });
+  const picker = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  const restore = h('button', { type: 'button', class: 'pill', onclick: () => picker.click() }, 'Restore from file…');
+  const show = (text, ok) => {
+    result.className = 'health-result ' + (ok ? 'health-ok' : 'health-bad');
+    result.textContent = text;
+  };
+  picker.addEventListener('change', async () => {
+    const file = picker.files && picker.files[0];
+    picker.value = ''; // the same file can be picked again
+    if (!file || busy) return;
+    busy = true;
+    restore.disabled = true;
+    restore.textContent = 'Restoring…';
+    result.className = 'health-result';
+    result.textContent = '';
+    try {
+      let backup;
+      try {
+        backup = JSON.parse(await file.text());
+      } catch {
+        throw new Error('This file is not a Pinson backup.');
+      }
+      const text = restoreSummary(await restoreBackup(backup));
+      show(text, true);
+      toast(text);
+    } catch (err) {
+      show(`Restore failed: ${err.message}`, false);
+    } finally {
+      busy = false;
+      restore.disabled = false;
+      restore.textContent = 'Restore from file…';
+    }
+  });
+  return card(
+    'Backup',
+    h('p', { class: 'health-muted', text: 'Save your favorites, playlists and listening history to a file. Restoring adds what is missing and never removes anything.' }),
+    h('div', { class: 'backup-actions' }, h('a', { class: 'pill pill-primary', href: BACKUP_URL, download: '' }, 'Download backup'), restore, picker),
+    result,
+  );
+}
 
 export function renderHealth(el) {
   let data = null;
@@ -162,9 +208,10 @@ export function renderHealth(el) {
   }
 
   const connect = connectCard(); // static: built once, reused by every repaint
+  const backup = backupCard(); // keeps its own state across repaints
 
   function paint() {
-    body.replaceChildren(checkCard(), ytDlpCard(), serverCard(), problemsCard(), connect);
+    body.replaceChildren(checkCard(), ytDlpCard(), serverCard(), problemsCard(), connect, backup);
   }
 
   function schedule() {

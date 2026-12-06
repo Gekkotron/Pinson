@@ -5760,3 +5760,116 @@ async fn mcp_get_is_405() {
         assert_eq!(headers.get(header::ALLOW).unwrap(), "POST");
     }
 }
+
+#[tokio::test]
+async fn backup_downloads_the_library_as_a_json_file() {
+    let services = services();
+    services.favorites.add(song("f1", "Fav")).unwrap();
+    services
+        .playlists
+        .create("Road trip", vec![song("p1", "On the road")])
+        .unwrap();
+    services.history.record(&song("h1", "Played")).unwrap();
+    let app = app_from(services);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/backup")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let disposition = res.headers()[header::CONTENT_DISPOSITION].to_str().unwrap();
+    assert!(
+        disposition.starts_with("attachment; filename=\"pinson-backup-")
+            && disposition.ends_with(".json\""),
+        "{disposition}"
+    );
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let backup: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(backup["format"], "pinson-backup");
+    assert_eq!(backup["version"], 1);
+    assert_eq!(backup["favorites"][0]["videoId"], "f1");
+    assert_eq!(backup["playlists"][0]["name"], "Road trip");
+    assert_eq!(backup["playlists"][0]["songs"][0]["videoId"], "p1");
+    assert_eq!(backup["history"][0]["song"]["videoId"], "h1");
+    // Availability marks are not part of a song in a backup.
+    assert!(backup["favorites"][0].get("local").is_none());
+}
+
+#[tokio::test]
+async fn backup_restore_merges_and_reports_what_it_added() {
+    let source = app_from({
+        let services = services();
+        services.favorites.add(song("f1", "Fav")).unwrap();
+        services
+            .playlists
+            .create("Road trip", vec![song("p1", "On the road")])
+            .unwrap();
+        services.history.record(&song("h1", "Played")).unwrap();
+        services
+    });
+    let (_, backup) = send(&source, "GET", "/api/backup", None).await;
+
+    let target = app();
+    let (status, body) = send(&target, "POST", "/api/backup/restore", Some(backup.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"favorites": 1, "playlists": 1, "plays": 1}));
+    let (_, favorites) = send(&target, "GET", "/api/favorites", None).await;
+    assert_eq!(favorites[0]["videoId"], "f1");
+    let (_, playlists) = send(&target, "GET", "/api/playlists", None).await;
+    assert_eq!(playlists[0]["name"], "Road trip");
+    let (_, history) = send(&target, "GET", "/api/history", None).await;
+    assert_eq!(history[0]["song"]["videoId"], "h1");
+
+    let (status, body) = send(&target, "POST", "/api/backup/restore", Some(backup)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"favorites": 0, "playlists": 0, "plays": 0}));
+}
+
+#[tokio::test]
+async fn backup_restore_refuses_a_file_that_is_not_a_backup() {
+    let app = app();
+    for bad in [
+        json!({"format": "other", "version": 1, "exportedAt": "x"}),
+        json!({"format": "pinson-backup", "version": 99, "exportedAt": "x"}),
+        json!({"favorites": []}),
+    ] {
+        let (status, body) = send(&app, "POST", "/api/backup/restore", Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let error = body["error"].as_str().unwrap();
+        assert!(
+            error.contains("not a Pinson backup") || error.contains("version"),
+            "{error}"
+        );
+    }
+    let (_, favorites) = send(&app, "GET", "/api/favorites", None).await;
+    assert_eq!(favorites, json!([]));
+}
+
+#[tokio::test]
+async fn backup_restore_accepts_a_large_file() {
+    let plays: Vec<Value> = (0..20_000)
+        .map(|i| {
+            json!({
+                "playedAt": format!("2026-01-01T00:00:{:02}.{:06}+00:00", i % 60, i),
+                "song": song(&format!("v{i}"), "A title long enough to make the file big"),
+            })
+        })
+        .collect();
+    let backup = json!({
+        "format": "pinson-backup", "version": 1, "exportedAt": "2026-12-06T10:00:00+00:00",
+        "history": plays,
+    });
+    assert!(
+        backup.to_string().len() > 2 << 20,
+        "bigger than axum's default limit"
+    );
+    let (status, body) = send(&app(), "POST", "/api/backup/restore", Some(backup)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["plays"], 20_000);
+}

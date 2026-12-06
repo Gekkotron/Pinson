@@ -71,6 +71,25 @@ impl Favorites {
         self.commit(&mut guard, &songs, Some(&song))
     }
 
+    /// Adds the songs that aren't favorites yet after the others, in order; returns how many.
+    /// Songs already known keep their metadata.
+    pub fn append_missing(&self, songs: Vec<Song>) -> anyhow::Result<usize> {
+        let mut guard = self.lock();
+        let mut all = guard.clone();
+        let mut present: HashSet<String> = all.iter().map(|s| s.video_id.clone()).collect();
+        let before = all.len();
+        all.extend(
+            songs
+                .into_iter()
+                .filter(|s| present.insert(s.video_id.clone())),
+        );
+        let added = all.len() - before;
+        if added > 0 {
+            self.commit(&mut guard, &all, None)?;
+        }
+        Ok(added)
+    }
+
     /// Removes a favorite; returns whether it was one.
     pub fn remove(&self, video_id: &str) -> anyhow::Result<bool> {
         let mut guard = self.lock();
