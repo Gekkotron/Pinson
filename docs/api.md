@@ -1990,7 +1990,24 @@ fun currentPositionMs(state: StateView, receivedAtMs: Long): Long =
 | `POST /mcp` with any `Origin` header | `403`. Browsers always send `Origin`; this keeps web pages out. |
 | `GET /mcp`, `DELETE /mcp` | `405` with `Allow: POST`. There is no session and no event stream. |
 
-Methods: `initialize`, `ping`, `tools/list` and `tools/call`. Any other method gets JSON-RPC error `-32601`; unparseable JSON gets `-32700`; a request that is not an object gets `-32600`. `initialize` answers with the protocol version the client asked for if Pinson speaks it (`2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05`), else `2025-11-25`. It also returns `serverInfo` (`pinson` and its version), `capabilities` (`tools` only) and short `instructions` for the assistant.
+Methods: `initialize`, `ping`, `tools/list` and `tools/call`. Any other method gets JSON-RPC error `-32601`; unparseable JSON gets `-32700`; a request that is not an object gets `-32600`. `initialize` answers with the protocol version the client asked for if Pinson speaks it (`2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05`), else `2025-11-25`. A client asking `initialize` for `2026-07-28` also gets `2025-11-25`: that revision has no `initialize`. It also returns `serverInfo` (`pinson` and its version), `capabilities` (`tools` only) and short `instructions` for the assistant.
+
+**Protocol revision 2026-07-28.** This revision has no `initialize` and no `ping`. Every request carries its version and capabilities in `params._meta`:
+
+```json
+{ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": {
+  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+  "io.modelcontextprotocol/clientCapabilities": {} } } }
+```
+
+A request with `io.modelcontextprotocol/protocolVersion` in `_meta`, or with an `MCP-Protocol-Version` header naming a version that isn't one of the four older ones, follows this revision. Anything else follows the older revisions above, so clients that `initialize` work as before. Methods: `server/discover`, `tools/list` and `tools/call`. Every result gets `"resultType": "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`. `server/discover` returns `supportedVersions` (`["2026-07-28"]`), `capabilities`, `instructions`, `ttlMs` and `cacheScope`. `tools/list` also returns `ttlMs` (one hour) and `cacheScope` (`public`). `tools/call` results are the same as above.
+
+| Problem | Answer |
+|---|---|
+| `_meta` lacks `io.modelcontextprotocol/protocolVersion` or `io.modelcontextprotocol/clientCapabilities` | `400`, JSON-RPC error `-32602`. |
+| The version isn't `2026-07-28` | `400`, JSON-RPC error `-32022` with `data: { "supported": ["2026-07-28"], "requested": "…" }`. |
+| `MCP-Protocol-Version` or `Mcp-Method` is missing or differs from the body, or `Mcp-Name` differs from the `tools/call` name (plain or `=?base64?…?=`) | `400`, JSON-RPC error `-32020`. |
+| Any other method, `ping` and `initialize` included | `404`, JSON-RPC error `-32601`. |
 
 A tool that fails is not a JSON-RPC error: the `tools/call` reply has `isError: true` and a sentence in `content[0].text`. On success `content[0].text` is the JSON result shown below, as a string, and `isError` is `false`. Argument mistakes and unknown tool names fail the same way (a missing `name` is the exception: JSON-RPC error `-32602`).
 
