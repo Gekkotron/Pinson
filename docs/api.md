@@ -191,6 +191,8 @@ Query:
 - `q` (required, not blank, URL-encoded).
 - `kind` (optional): `songs` (default), `albums`, `playlists` or `artists`.
 
+A query YouTube Music finds nothing for (such as `!!!`) returns `200` with `[]`.
+
 Request:
 
 ```http
@@ -219,7 +221,7 @@ Response `200` with `kind=albums` or `kind=playlists` (at most 20 CollectionSumm
 |---|---|---|
 | 400 | `{"error": "q must not be blank"}` | `q` missing, empty, or only spaces. |
 | 400 | `{"error": "unknown kind \"bogus\": use songs, albums, playlists or artists"}` | `kind` is not one of the four values. |
-| 502 | `{"error": "search failed: <upstream message>"}` | YouTube Music failed. Show the message to the user. |
+| 502 | `{"error": "search failed: <upstream message>"}` | YouTube Music failed or sent a page Pinson can't read. The message is technical: show a plain sentence and keep it as a detail. |
 
 Response `200` with `kind=artists` (at most 20 ArtistSummary):
 
