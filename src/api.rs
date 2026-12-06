@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -18,6 +18,7 @@ use tokio::time::Instant;
 
 use crate::artwork::{ArtworkError, ArtworkProxy};
 use crate::autoplay::{Repeat, set_autoplay_enabled, set_crossfade_secs, set_repeat_mode};
+use crate::backup::{Backup, RestoreError, RestoreReport};
 use crate::catalog::{Catalog, Collection, CollectionKind, CollectionSummary};
 use crate::cover_color::CoverColors;
 use crate::db::Db;
@@ -43,6 +44,9 @@ use crate::speakers::{Speaker, SpeakerChange, SpeakerControl, SpeakerError, Wait
 
 /// Longest song list accepted by `queue/play` and `queue/add`.
 pub const MAX_QUEUE_SONGS: usize = 500;
+
+/// Largest backup file `backup/restore` accepts (years of history fit in a few MiB).
+pub const MAX_BACKUP_BYTES: usize = 64 << 20;
 
 /// Decorates serialized Song objects, including songs nested in lists, without
 /// storing playback availability in the song metadata accepted from clients.
@@ -119,6 +123,11 @@ pub fn router(services: Services) -> Router {
         .route("/api/artists/{id}", get(artist_get))
         .route("/api/ytplaylists/{id}", get(ytplaylist_get))
         .route("/api/history", get(history_list))
+        .route("/api/backup", get(backup_get))
+        .route(
+            "/api/backup/restore",
+            post(backup_restore).layer(DefaultBodyLimit::max(MAX_BACKUP_BYTES)),
+        )
         .route("/api/stats", get(stats_get))
         .route("/api/follows", get(follows_list))
         .route("/api/follows/releases", get(follows_releases))
@@ -486,6 +495,67 @@ const HISTORY_PAGE: usize = 50;
 const HISTORY_PAGE_MAX: usize = 200;
 
 /// `GET /api/history`: recorded plays, newest first, cursor-paged with `before`.
+async fn backup_get(State(app): State<Services>) -> ApiResult<Response> {
+    let (favorites, playlists, history) = (app.favorites, app.playlists, app.history);
+    let backup = tokio::task::spawn_blocking(move || {
+        crate::backup::export(&favorites, &playlists, &history)
+    })
+    .await
+    .map_err(anyhow::Error::from)
+    .and_then(|r| r)?;
+    let filename = format!(
+        "pinson-backup-{}.json",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    Ok((
+        [(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\""),
+        )],
+        Json(backup),
+    )
+        .into_response())
+}
+
+async fn backup_restore(
+    State(app): State<Services>,
+    body: Result<Json<Backup>, JsonRejection>,
+) -> ApiResult<Json<RestoreReport>> {
+    let Json(backup) = body.map_err(|e| match e.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("the file is bigger than {} MiB", MAX_BACKUP_BYTES >> 20),
+        ),
+        _ => ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("this is not a Pinson backup ({})", e.body_text()),
+        ),
+    })?;
+    let (favorites, playlists, history) = (app.favorites, app.playlists, app.history);
+    let report = tokio::task::spawn_blocking(move || {
+        crate::backup::restore(backup, &favorites, &playlists, &history)
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(|e| match e {
+        RestoreError::Invalid(m) => ApiError(StatusCode::BAD_REQUEST, m),
+        RestoreError::Io(e) => {
+            tracing::warn!("restoring a backup failed: {e:#}");
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("restoring failed: {e:#}"),
+            )
+        }
+    })?;
+    tracing::info!(
+        "restored a backup: {} favorites, {} playlists, {} plays added",
+        report.favorites,
+        report.playlists,
+        report.plays
+    );
+    Ok(Json(report))
+}
+
 async fn history_list(
     State(app): State<Services>,
     params: Result<Query<HistoryParams>, QueryRejection>,

@@ -435,7 +435,7 @@ Response `200`: a Collection with `kind` `"playlist"`, at most 200 songs.
 
 ### GET /api/history
 
-Every song that actually played, newest first. Each play is its own entry, so a song played twice appears twice. Pages are cut by `id`: to get the next page, pass the `id` of the last play you got as `before`. A page shorter than `limit` is the last one. Plays are never deleted.
+Every song that actually played, newest first. Each play is its own entry, so a song played twice appears twice. Pages are cut by `id`: to get the next page, pass the `id` of the last play you got as `before`. A page shorter than `limit` is the last one. Plays are never deleted. A backup restore (`POST /api/backup/restore`) renumbers them.
 
 Query:
 
@@ -470,6 +470,58 @@ Response `200`: a list of plays. `playedAt` is UTC (RFC 3339); group by day in t
 |---|---|---|
 | 400 | `{"error": "<message>"}` | `before` or `limit` is not a whole number. |
 | 500 | `{"error": "history failed: <message>"}` | The history could not be read. |
+
+### GET /api/backup
+
+The library as one JSON file, for safe keeping or for moving to another Pinson: favorites, playlists and the play history. The response is a download (`Content-Disposition: attachment; filename="pinson-backup-<date>.json"`). Hidden songs and artists, followed artists, settings and offline MP3 files are not in it. Offline copies download again from the favorites.
+
+Response `200`:
+
+```json
+{
+  "format": "pinson-backup",
+  "version": 1,
+  "exportedAt": "2026-12-06T10:00:00.123456+00:00",
+  "favorites": [ { "videoId": "5NV6Rdv1a3I", "title": "Get Lucky", "artists": "Daft Punk", "album": null, "durationSecs": 248, "artworkUrl": null } ],
+  "playlists": [
+    { "id": "aB3dE5gH7j", "name": "Road trip", "songs": [ ... ], "createdAt": "2026-11-01T10:00:00+00:00", "updatedAt": "2026-11-02T09:00:00+00:00" }
+  ],
+  "history": [
+    { "playedAt": "2026-11-05T21:10:03.120000+00:00", "song": { ... } }
+  ]
+}
+```
+
+- `favorites` are in their order on the Favorites page, `playlists` in creation order, and `history` oldest first.
+
+| Status | Body | Cause |
+|---|---|---|
+| 500 | `{"error": "<message>"}` | The library could not be read. |
+
+### POST /api/backup/restore
+
+Merges a file from `GET /api/backup` into the library. Nothing is removed or changed, so restoring the same file twice adds nothing:
+
+- favorites: songs that are not favorites yet go after the current ones, in the file's order;
+- playlists: a playlist whose `id` is not taken is added as it was (name, dates, songs); one whose `id` exists is left alone;
+- history: plays whose `playedAt` (as an instant) and `videoId` are not recorded yet are added. The history is then renumbered in time order, so the `id`s of older plays change.
+
+The whole file is checked before anything is written. The body can be up to 64 MiB. `favorites`, `playlists` and `history` may be left out.
+
+Request: the backup file as the JSON body.
+
+Response `200`: how many of each were added.
+
+```json
+{ "favorites": 3, "playlists": 1, "plays": 120 }
+```
+
+| Status | Body | Cause |
+|---|---|---|
+| 400 | `{"error": "this is not a Pinson backup (...)"}` | The body is not JSON, or not a backup: wrong `format`, a missing field. |
+| 400 | `{"error": "<message>"}` | A newer `version` than this Pinson reads, a blank `videoId`, a bad playlist `id` or name, a repeated playlist `id`, or a `playedAt` that is not RFC 3339. |
+| 413 | `{"error": "the file is bigger than 64 MiB"}` | The body is too large. |
+| 500 | `{"error": "restoring failed: <message>"}` | The database could not be written. Part of the file may be in; restoring it again is safe. |
 
 ### GET /api/health
 

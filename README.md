@@ -116,7 +116,7 @@ Open `http://<this-mac's-ip>:8082` on a phone or laptop on the same network.
 
 The flag applies only to the address you type.
 
-Your data lives in `pinson.db`. An existing `favorites.json` or `playlists.json` is imported on the first start.
+Your data lives in `pinson.db`. An existing `favorites.json` or `playlists.json` is imported on the first start. The Health page's Backup card downloads your favorites, playlists and play history as one JSON file. Restoring that file on any Pinson adds what is missing and never removes anything.
 
 **Autoplay.** Suggestions come from the YouTube Music radio of the last song in the queue (the playing song if nothing is queued). Songs already queued or played recently are left out. When the queue ends, the first suggestion plays. The Autoplay switch in Up next turns this on or off; the choice is stored in `pinson.db`. It is on by default.
 

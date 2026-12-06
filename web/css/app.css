@@ -1382,6 +1382,8 @@ body.has-player .toast { bottom: calc(var(--tab-h) + var(--mini-h) + var(--safe-
 .health-copy { display: flex; align-items: flex-start; gap: 8px; }
 .health-code { flex: 1; min-width: 0; padding: 4px 8px; border-radius: 6px; background: var(--surface-3); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
 .health-copy .pill { flex: none; }
+.backup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.backup-actions a.pill { text-decoration: none; }
 .connect-row .health-label { padding-top: 6px; }
 @media (max-width: 600px) {
   .connect-row { grid-template-columns: 1fr; gap: 4px; }

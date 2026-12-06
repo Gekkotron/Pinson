@@ -158,6 +158,33 @@ impl Playlists {
         summaries(&self.refresh())
     }
 
+    /// Every playlist with its songs, in creation order.
+    pub fn all(&self) -> Vec<Playlist> {
+        self.refresh().clone()
+    }
+
+    /// Adds the playlists whose id is not taken, as they are, after the others; returns how
+    /// many were added. Repeated songs are kept once.
+    pub fn restore(&self, playlists: Vec<Playlist>) -> Result<usize, PlaylistError> {
+        let mut guard = self.refresh();
+        let mut all = guard.clone();
+        let before = all.len();
+        for mut playlist in playlists {
+            if all.iter().any(|p| p.id == playlist.id) {
+                continue;
+            }
+            playlist.name = validate_name(&playlist.name)?;
+            let mut seen = HashSet::new();
+            playlist.songs.retain(|s| seen.insert(s.video_id.clone()));
+            all.push(playlist);
+        }
+        let added = all.len() - before;
+        if added > 0 {
+            self.commit(&mut guard, all)?;
+        }
+        Ok(added)
+    }
+
     pub fn get(&self, id: &str) -> Option<Playlist> {
         self.refresh().iter().find(|p| p.id == id).cloned()
     }

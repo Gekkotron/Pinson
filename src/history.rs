@@ -1,5 +1,7 @@
 //! Play history: every song that was actually played (server-only).
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::task::JoinHandle;
@@ -44,6 +46,50 @@ impl History {
                 (played_at, song_id),
             )?;
             tx.commit()
+        })
+    }
+
+    /// Adds the plays (UTC RFC 3339 time, song) not recorded yet, then renumbers the history
+    /// in time order so newest-first lists stay right; returns how many were added.
+    pub(crate) fn merge(&self, plays: &[(String, Song)]) -> anyhow::Result<usize> {
+        self.db.with(|c| {
+            let tx = c.transaction()?;
+            let mut known: HashSet<(String, String)> = tx
+                .prepare(
+                    "SELECT played_at, songs.video_id FROM history JOIN songs ON songs.id = song_id",
+                )?
+                .query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)))?
+                .filter_map(|row| match row {
+                    Ok((at, Some(id))) => Some(Ok((at, id))),
+                    Ok((_, None)) => None,
+                    Err(e) => Some(Err(e)),
+                })
+                .collect::<rusqlite::Result<_>>()?;
+            let mut added = 0;
+            for (played_at, song) in plays {
+                if !known.insert((played_at.clone(), song.video_id.clone())) {
+                    continue;
+                }
+                let song_id = register_song(&tx, song)?;
+                tx.execute(
+                    "INSERT INTO history (played_at, song_id) VALUES (?1, ?2)",
+                    (played_at, song_id),
+                )?;
+                added += 1;
+            }
+            if added > 0 {
+                // Ids order every newest-first list, so give them back in time order.
+                tx.execute_batch(
+                    "CREATE TEMP TABLE history_in_time AS
+                         SELECT played_at, song_id FROM history ORDER BY played_at, id;
+                     DELETE FROM history;
+                     INSERT INTO history (played_at, song_id)
+                         SELECT played_at, song_id FROM history_in_time ORDER BY rowid;
+                     DROP TABLE history_in_time;",
+                )?;
+            }
+            tx.commit()?;
+            Ok(added)
         })
     }
 

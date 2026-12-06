@@ -198,6 +198,12 @@ export const health = (signal) => get('/api/health', signal);
 export const healthCheck = () => send('POST', '/api/health/check');
 /** Starts a yt-dlp update (202 with the `update` object); rejects with status 409 when one is running. */
 export const updateYtDlp = () => send('POST', '/api/health/yt-dlp/update');
+
+// ---------- backup ----------
+/** Downloads as `pinson-backup-<date>.json`: favorites, playlists and play history. */
+export const BACKUP_URL = '/api/backup';
+/** Merges a parsed backup file into the library; resolves to `{ favorites, playlists, plays }` added. */
+export const restoreBackup = (backup) => send('POST', '/api/backup/restore', backup);
 /** Home "Right now": `{ slot, playlists }` for the caller's local `hour` (0-23) and `day` (YYYY-MM-DD). */
 export const moments = (hour, day) => get(`/api/moments?hour=${hour}&day=${enc(day)}`);
 export const mix = (id) => get('/api/mixes/' + enc(id));
