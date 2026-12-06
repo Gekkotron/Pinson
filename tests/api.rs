@@ -5576,8 +5576,16 @@ async fn mcp_initialize_echoes_known_version() {
     .await;
     assert_eq!(
         unknown["result"]["protocolVersion"],
-        pinson::mcp::PROTOCOL_VERSIONS[0]
+        pinson::mcp::LEGACY_PROTOCOL_VERSIONS[0]
     );
+    // initialize always means the older handshake: a client asking it for 2026-07-28
+    // is offered the newest older revision instead.
+    let modern = mcp(
+        &app,
+        rpc(5, "initialize", json!({"protocolVersion": "2026-07-28"})),
+    )
+    .await;
+    assert_eq!(modern["result"]["protocolVersion"], "2025-11-25");
     let ping = mcp(&app, rpc(3, "ping", json!({}))).await;
     assert_eq!(ping["result"], json!({}));
 }
@@ -5759,4 +5767,207 @@ async fn mcp_get_is_405() {
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(headers.get(header::ALLOW).unwrap(), "POST");
     }
+}
+
+// ---- MCP 2026-07-28: no initialize, version and capabilities on every request ----
+
+fn modern_body(id: i64, method: &str, mut params: Value, version: &str) -> String {
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+    });
+    rpc(id, method, params).to_string()
+}
+
+/// POSTs a 2026-07-28 request with matching headers (plus `extra`); returns status and body.
+async fn mcp_modern(
+    app: &Router,
+    method: &str,
+    params: Value,
+    extra: &[(&str, &str)],
+) -> (StatusCode, Value) {
+    let body = modern_body(1, method, params, "2026-07-28");
+    let mut headers = vec![
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", method),
+    ];
+    headers.extend_from_slice(extra);
+    mcp_post(app, &body, &headers).await
+}
+
+async fn mcp_post(app: &Router, body: &str, headers: &[(&str, &str)]) -> (StatusCode, Value) {
+    let (status, ct, _, bytes) = mcp_raw(app, "POST", body, headers).await;
+    assert_eq!(ct.as_deref(), Some("application/json"));
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn mcp_modern_discover() {
+    let app = mcp_app(services());
+    let (status, reply) = mcp_modern(&app, "server/discover", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let result = &reply["result"];
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(result["supportedVersions"], json!(["2026-07-28"]));
+    assert!(result["capabilities"]["tools"].is_object());
+    assert_eq!(
+        result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "pinson"
+    );
+    assert!(
+        result["instructions"]
+            .as_str()
+            .is_some_and(|i| !i.is_empty())
+    );
+    assert!(result["ttlMs"].as_u64().is_some());
+    assert_eq!(result["cacheScope"], "public");
+}
+
+#[tokio::test]
+async fn mcp_modern_tools_list_and_call() {
+    let app = mcp_app(services());
+    let (status, listed) = mcp_modern(&app, "tools/list", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["result"]["resultType"], "complete");
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 15);
+    assert!(listed["result"]["ttlMs"].as_u64().is_some());
+    assert_eq!(listed["result"]["cacheScope"], "public");
+    assert_eq!(
+        listed["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "pinson"
+    );
+
+    let call = json!({"name": "now_playing", "arguments": {}});
+    let (status, called) = mcp_modern(
+        &app,
+        "tools/call",
+        call.clone(),
+        &[("mcp-name", "now_playing")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(called["result"]["resultType"], "complete");
+    assert_eq!(called["result"]["isError"], false);
+    assert_eq!(called["result"]["content"][0]["type"], "text");
+
+    // Mcp-Name may come Base64-encoded: "now_playing" -> bm93X3BsYXlpbmc=
+    let (status, encoded) = mcp_modern(
+        &app,
+        "tools/call",
+        call,
+        &[("mcp-name", "=?base64?bm93X3BsYXlpbmc=?=")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{encoded}");
+    assert_eq!(encoded["result"]["isError"], false);
+}
+
+#[tokio::test]
+async fn mcp_modern_unsupported_version() {
+    let app = mcp_app(services());
+    let body = modern_body(1, "tools/list", json!({}), "2099-01-01");
+    let (status, reply) = mcp_post(
+        &app,
+        &body,
+        &[
+            ("mcp-protocol-version", "2099-01-01"),
+            ("mcp-method", "tools/list"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply["id"], 1);
+    assert_eq!(reply["error"]["code"], -32022);
+    assert_eq!(reply["error"]["data"]["supported"], json!(["2026-07-28"]));
+    assert_eq!(reply["error"]["data"]["requested"], "2099-01-01");
+}
+
+#[tokio::test]
+async fn mcp_modern_missing_meta_fields() {
+    let app = mcp_app(services());
+    // _meta without clientCapabilities.
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {
+        "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}})
+    .to_string();
+    let headers = [
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "tools/list"),
+    ];
+    let (status, reply) = mcp_post(&app, &body, &headers).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply["error"]["code"], -32602);
+    // The header names 2026-07-28 but the body has no _meta at all.
+    let bare = rpc(2, "tools/list", json!({})).to_string();
+    let (status, reply) = mcp_post(&app, &bare, &headers).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn mcp_modern_header_mismatch() {
+    let app = mcp_app(services());
+    let list = modern_body(1, "tools/list", json!({}), "2026-07-28");
+    let call = modern_body(
+        2,
+        "tools/call",
+        json!({"name": "now_playing", "arguments": {}}),
+        "2026-07-28",
+    );
+    let v = ("mcp-protocol-version", "2026-07-28");
+    let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        (&list, vec![("mcp-method", "tools/list")]),
+        (
+            &list,
+            vec![
+                ("mcp-protocol-version", "2025-11-25"),
+                ("mcp-method", "tools/list"),
+            ],
+        ),
+        (&list, vec![v]),
+        (&list, vec![v, ("mcp-method", "tools/call")]),
+        (&call, vec![v, ("mcp-method", "tools/call")]),
+        (
+            &call,
+            vec![v, ("mcp-method", "tools/call"), ("mcp-name", "pause")],
+        ),
+        (
+            &call,
+            vec![
+                v,
+                ("mcp-method", "tools/call"),
+                ("mcp-name", "=?base64?!!!?="),
+            ],
+        ),
+    ];
+    for (body, headers) in cases {
+        let (status, reply) = mcp_post(&app, body, &headers).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{headers:?}");
+        assert_eq!(reply["error"]["code"], -32020, "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn mcp_modern_unknown_method_is_404() {
+    let app = mcp_app(services());
+    // ping and initialize do not exist in 2026-07-28.
+    for method in ["ping", "initialize", "resources/list"] {
+        let (status, reply) = mcp_modern(&app, method, json!({}), &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+        assert_eq!(reply["error"]["code"], -32601, "{method}");
+    }
+}
+
+#[tokio::test]
+async fn mcp_older_client_with_version_header_still_works() {
+    // After initialize, a 2025-11-25 client sends its version header and no _meta.
+    let app = mcp_app(services());
+    let body = rpc(1, "tools/list", json!({})).to_string();
+    let (status, reply) = mcp_post(&app, &body, &[("mcp-protocol-version", "2025-11-25")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 15);
+    let ping = rpc(2, "ping", json!({})).to_string();
+    let (status, reply) = mcp_post(&app, &ping, &[("mcp-protocol-version", "2025-11-25")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["result"], json!({}));
 }
