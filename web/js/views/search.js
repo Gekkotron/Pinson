@@ -4,7 +4,8 @@
 import { queuePlay, search, searchSuggestions } from '../api.js';
 import { artistTile } from './artist.js';
 import { icon } from '../icons.js';
-import { cover, emptyState, h, songMenu, songRow, toast } from '../ui.js';
+import { cover, emptyState, h, pillButton, songMenu, songRow, toast } from '../ui.js';
+import { searchErrorInfo } from '../search-error.js';
 
 const KINDS = [
   ['songs', 'Songs'],
@@ -39,6 +40,22 @@ function songResults(songs) {
         menu: () => songMenu(song),
       }),
     ),
+  );
+}
+
+/** One section's failed search: icon, plain title and sentence, Retry, and the raw reason folded away. */
+function searchError(err, kind, retry) {
+  const info = searchErrorInfo(err, kind);
+  return h(
+    'div',
+    { class: 'search-error', role: 'alert' },
+    h('div', { class: 'search-error-icon' }, icon(info.icon, { size: 28 })),
+    h('h3', { class: 'search-error-title', text: info.title }),
+    h('p', { class: 'search-error-text', text: info.text }),
+    pillButton('refresh', 'Try again', retry),
+    info.detail
+      ? h('details', { class: 'search-error-detail' }, h('summary', { text: 'Details' }), h('code', { text: info.detail }))
+      : null,
   );
 }
 
@@ -124,21 +141,24 @@ export function renderSearch(el, { query }) {
     results.hidden = !q;
     intro.hidden = !!q;
     if (!q) return;
-    for (const [k] of KINDS) {
-      setBody(k, h('div', { class: 'search-status', text: 'Searching…', role: 'status' }));
-      search(q, k).then(
-        (items) => {
-          if (mine !== seq) return;
-          if (!items.length) return setBody(k, h('div', { class: 'search-status', text: `No ${k} found for “${q}”.` }));
-          setBody(k, k === 'songs' ? songResults(items) : k === 'artists' ? artistResults(items) : collectionResults(items));
-        },
-        (err) => {
-          if (mine !== seq) return;
-          shown = null; // so pressing Enter again retries
-          setBody(k, h('div', { class: 'search-status search-error', role: 'alert', text: err.message }));
-        },
-      );
-    }
+    for (const [k] of KINDS) load(k, q, mine);
+  }
+
+  // One section; Try again reloads only that one, unless a newer search has replaced the page.
+  function load(k, q, mine) {
+    setBody(k, h('div', { class: 'search-status', text: 'Searching…', role: 'status' }));
+    search(q, k).then(
+      (items) => {
+        if (mine !== seq) return;
+        if (!items.length) return setBody(k, h('div', { class: 'search-status', text: `No ${k} found for “${q}”.` }));
+        setBody(k, k === 'songs' ? songResults(items) : k === 'artists' ? artistResults(items) : collectionResults(items));
+      },
+      (err) => {
+        if (mine !== seq) return;
+        shown = null; // so pressing Enter again retries
+        setBody(k, searchError(err, k, () => mine === seq && load(k, q, mine)));
+      },
+    );
   }
 
   function setActive(i) {

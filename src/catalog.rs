@@ -19,12 +19,14 @@ use ytmapi_rs::parse::{
     SearchResultArtist, SearchResultPlaylist,
 };
 use ytmapi_rs::query::SearchQuery;
-use ytmapi_rs::query::search::AlbumsFilter;
+use ytmapi_rs::query::search::{AlbumsFilter, ArtistsFilter, PlaylistsFilter};
 use ytmapi_rs::query::{GetArtistQuery, GetPlaylistTracksQuery};
 
 use crate::artwork::upscale;
 use crate::fuzzy::fold;
-use crate::search::{Client, MAX_RESULTS, YtmSearcher, map_fields};
+use crate::search::{
+    Client, MAX_RESULTS, YtmSearcher, is_no_results_page, map_fields, search_or_empty,
+};
 use crate::song::Song;
 
 /// Most songs kept from one YouTube playlist.
@@ -166,6 +168,9 @@ async fn search_albums<A: AuthToken>(
     let query = SearchQuery::new_filtered(text, AlbumsFilter);
     let json = yt.raw_json_query(query.clone()).await?;
     let mut page: Value = serde_json::from_str(&json)?;
+    if is_no_results_page(&page) {
+        return Ok(Vec::new());
+    }
     skip_unknown_album_types(&mut page);
     Ok(ytmapi_rs::process_json::<_, A>(page.to_string(), query)?)
 }
@@ -686,7 +691,8 @@ impl Catalog for YtmSearcher {
                 found.iter().map(album_summary).collect::<Vec<_>>()
             }
             CollectionKind::Playlist => {
-                let found = with_client!(&client, yt => yt.search_playlists(query).await?);
+                let query = SearchQuery::new_filtered(query, PlaylistsFilter);
+                let found = with_client!(&client, yt => search_or_empty(yt, query).await?);
                 found.iter().filter_map(playlist_summary).collect()
             }
             CollectionKind::Mix | CollectionKind::Smart => {
@@ -761,7 +767,8 @@ impl Catalog for YtmSearcher {
 
     async fn search_artists(&self, query: &str) -> anyhow::Result<Vec<ArtistSummary>> {
         let client = self.client().await?;
-        let found = with_client!(&client, yt => yt.search_artists(query).await?);
+        let query = SearchQuery::new_filtered(query, ArtistsFilter);
+        let found = with_client!(&client, yt => search_or_empty(yt, query).await?);
         let mut out: Vec<ArtistSummary> = found.iter().map(artist_summary).collect();
         out.truncate(MAX_RESULTS);
         Ok(out)
@@ -1211,6 +1218,26 @@ mod tests {
         let v = serde_json::to_value(&a).unwrap();
         assert!(v.get("artworkUrl").is_some());
         assert!(v["related"][0].get("artworkUrl").is_some());
+    }
+
+    /// YouTube Music answers `!!!` with a "No results" page, which
+    /// `ytmapi-rs` 0.3.3 calls a parse error.
+    #[tokio::test]
+    #[ignore = "hits YouTube Music"]
+    async fn live_search_with_no_results_is_empty() {
+        let searcher = YtmSearcher::new().await.expect("connect to YouTube Music");
+        for kind in [CollectionKind::Album, CollectionKind::Playlist] {
+            let found = searcher.search_collections("!!!", kind).await;
+            assert!(
+                found.as_ref().is_ok_and(Vec::is_empty),
+                "{kind:?}: {found:?}"
+            );
+        }
+        let found = searcher.search_artists("!!!").await;
+        assert!(
+            found.as_ref().is_ok_and(Vec::is_empty),
+            "artists: {found:?}"
+        );
     }
 
     #[tokio::test]

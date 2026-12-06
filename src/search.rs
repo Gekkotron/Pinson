@@ -12,8 +12,8 @@ use ytmapi_rs::auth::noauth::NoAuthToken;
 use ytmapi_rs::auth::{AuthToken, BrowserToken};
 use ytmapi_rs::common::{SearchSuggestion, SuggestionType, TextRun, Thumbnail, YoutubeID};
 use ytmapi_rs::parse::SearchResultSong;
-use ytmapi_rs::query::SearchQuery;
 use ytmapi_rs::query::search::SongsFilter;
+use ytmapi_rs::query::{Query, SearchQuery};
 
 use crate::artwork::upscale;
 use crate::song::{Song, parse_duration};
@@ -208,9 +208,11 @@ async fn search_songs<A: AuthToken>(yt: &YtMusic<A>, query: &str) -> anyhow::Res
     let songs = match ytmapi_rs::process_json::<_, A>(json.clone(), query) {
         Ok(results) => results.iter().map(song_from_result).collect(),
         Err(e) => {
-            let songs = serde_json::from_str(&json)
-                .map(|page| songs_from_search_page(&page))
-                .unwrap_or_default();
+            let page: Value = serde_json::from_str(&json).unwrap_or_default();
+            if is_no_results_page(&page) {
+                return Ok(Vec::new());
+            }
+            let songs = songs_from_search_page(&page);
             if songs.is_empty() {
                 return Err(e.into());
             }
@@ -221,13 +223,56 @@ async fn search_songs<A: AuthToken>(yt: &YtMusic<A>, query: &str) -> anyhow::Res
     Ok(songs.into_iter().take(MAX_RESULTS).collect())
 }
 
+const SEARCH_SECTIONS: &str =
+    "/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents";
+
+/// True for the page YouTube Music sends when a search finds nothing (a query
+/// such as `!!!`): a "No results" message and no result shelf. `ytmapi-rs`
+/// 0.3.3 calls that page a parse error; it is an empty result. A page with
+/// neither a shelf nor that message is not matched, so a layout change still
+/// fails loudly.
+pub(crate) fn is_no_results_page(page: &Value) -> bool {
+    let Some(sections) = page.pointer(SEARCH_SECTIONS).and_then(Value::as_array) else {
+        return false;
+    };
+    let has_shelf = sections
+        .iter()
+        .any(|s| s.get("musicShelfRenderer").is_some());
+    let says_no_results = sections
+        .iter()
+        .filter_map(|s| s.pointer("/itemSectionRenderer/contents")?.as_array())
+        .flatten()
+        .any(|item| item.pointer("/messageRenderer/text").is_some());
+    !has_shelf && says_no_results
+}
+
+/// Runs a search query the way `ytmapi-rs` does, except that a "No results"
+/// page (see [`is_no_results_page`]) is an empty list instead of an error.
+pub(crate) async fn search_or_empty<A, Q>(yt: &YtMusic<A>, query: Q) -> anyhow::Result<Q::Output>
+where
+    A: AuthToken,
+    Q: Query<A>,
+    Q::Output: Default,
+{
+    let json = yt.raw_json_query::<Q>(&query).await?;
+    match ytmapi_rs::process_json::<Q, A>(json.clone(), &query) {
+        Ok(found) => Ok(found),
+        Err(e) => {
+            let page: Value = serde_json::from_str(&json).unwrap_or_default();
+            if is_no_results_page(&page) {
+                Ok(Q::Output::default())
+            } else {
+                Err(e.into())
+            }
+        }
+    }
+}
+
 /// The songs of a filtered search page, skipping items without a title or
 /// video id. Reads only what [`Song`] needs, so it survives layout changes
 /// that trip `ytmapi-rs`.
 pub fn songs_from_search_page(page: &Value) -> Vec<Song> {
-    let sections = page
-        .pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
-        .and_then(Value::as_array);
+    let sections = page.pointer(SEARCH_SECTIONS).and_then(Value::as_array);
     sections
         .into_iter()
         .flatten()
@@ -527,6 +572,66 @@ mod tests {
             lucky.artwork_url.as_deref(),
             Some("https://lh3.googleusercontent.com/x=w1200-h1200-l90-rj")
         );
+    }
+
+    /// What YouTube Music answers for a query such as `!!!`: an info panel
+    /// and a "No results" message, but no shelf, which `ytmapi-rs` rejects.
+    fn no_results_page() -> serde_json::Value {
+        serde_json::json!({"contents": {"tabbedSearchResultsRenderer": {"tabs": [{"tabRenderer": {
+            "content": {"sectionListRenderer": {"contents": [
+                {"itemSectionRenderer": {"contents": [{"messageRenderer": {
+                    "button": {"buttonRenderer": {"text": {"simpleText": "About these results"}}},
+                    "style": {"value": "RENDER_STYLE_PANEL"},
+                }}]}},
+                {"itemSectionRenderer": {"contents": [{"messageRenderer": {
+                    "icon": {"iconType": "SEARCH"},
+                    "subtext": {"messageSubtextRenderer": {"text": {"runs": [{"text": "Try different keywords"}]}}},
+                    "text": {"runs": [{"text": "No results for "}, {"bold": true, "text": "!!!"}, {"text": "."}]},
+                }}]}},
+            ]}},
+        }}]}}})
+    }
+
+    #[test]
+    fn ytmapi_rejects_a_no_results_page() {
+        let query = SearchQuery::new_filtered("!!!", SongsFilter);
+        let err = ytmapi_rs::process_json::<_, NoAuthToken>(no_results_page().to_string(), query)
+            .expect_err("ytmapi-rs 0.3.3 fails on this page; drop the check once it doesn't");
+        assert!(err.to_string().contains("musicShelfRenderer"), "{err}");
+    }
+
+    #[test]
+    fn a_no_results_page_is_recognised() {
+        assert!(is_no_results_page(&no_results_page()));
+    }
+
+    #[test]
+    fn a_page_with_songs_is_not_a_no_results_page() {
+        assert!(!is_no_results_page(&page_with_unlinked_album()));
+    }
+
+    #[test]
+    fn an_unknown_page_is_not_a_no_results_page() {
+        assert!(!is_no_results_page(&serde_json::json!({"error": "nope"})));
+        let only_the_panel = serde_json::json!({"contents": {"tabbedSearchResultsRenderer": {"tabs": [{"tabRenderer": {
+            "content": {"sectionListRenderer": {"contents": [
+                {"itemSectionRenderer": {"contents": [{"messageRenderer": {
+                    "button": {"buttonRenderer": {"text": {"simpleText": "About these results"}}},
+                }}]}},
+            ]}},
+        }}]}}});
+        assert!(
+            !is_no_results_page(&only_the_panel),
+            "a changed layout must still fail loudly"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "hits YouTube Music"]
+    async fn live_search_with_no_results_is_empty() {
+        let searcher = YtmSearcher::new().await.expect("connect to YouTube Music");
+        let songs = searcher.search("!!!").await.expect("search");
+        assert!(songs.is_empty(), "{songs:#?}");
     }
 
     #[test]
