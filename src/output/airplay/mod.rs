@@ -1,5 +1,6 @@
 //! AirPlay 1 and 2 output: packets, crypto, resampling, RTSP, pairing and the sender.
 
+pub mod ap2;
 pub mod packet;
 pub mod resample;
 pub mod rtsp;
