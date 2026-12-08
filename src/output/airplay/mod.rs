@@ -11,3 +11,6 @@ pub mod tlv8;
 
 #[cfg(test)]
 pub(crate) mod fake;
+
+#[cfg(test)]
+pub(crate) mod fake2;
