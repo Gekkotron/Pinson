@@ -256,7 +256,7 @@ enum Proto {
 enum V2Fail {
     /// The speaker asks for a PIN or a password.
     NeedsCode,
-    /// The speaker refused Pinson with a 4xx; the text says how.
+    /// A 4xx or a pairing refusal; the text says how.
     Rejected(String),
     /// A 5xx or an unusable answer: AirPlay 1 is worth a try, else the writer retries.
     Soft(String, io::Error),
@@ -381,7 +381,7 @@ impl Shared {
             PairError::NeedsCode => V2Fail::NeedsCode,
             PairError::Refused(453) => V2Fail::Other(self.fail(RtspError::Status(453, "POST"))),
             PairError::Refused(c) => V2Fail::Rejected(format!("{c} on POST")),
-            PairError::Bad(s) => V2Fail::Soft(s.clone(), io::Error::other(s)),
+            PairError::Bad(s) => V2Fail::Rejected(s),
             PairError::Rtsp(e) => self.step_fail(e),
         }
     }
@@ -1813,6 +1813,18 @@ mod tests {
             || fake.event_closed(),
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn ap2_pairing_error_item_without_v1_pauses_with_refusal() {
+        let (_fake, c, seen) = ap2_up(Ap2Opts {
+            pair_tlv_error: true,
+            ..Ap2Opts::default()
+        })
+        .await;
+        let e = c.connect().await.err().expect("error");
+        assert!(e.to_string().contains("refused Pinson"), "{e}");
+        assert_eq!(*seen.lock().unwrap(), [External::Pause]);
     }
 
     #[tokio::test]

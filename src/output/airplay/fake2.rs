@@ -26,6 +26,8 @@ pub(crate) struct Ap2Opts {
     pub pair_status: u16,
     /// Status for every `SETUP`.
     pub setup_status: u16,
+    /// Answer the first pairing round with a TLV error item.
+    pub pair_tlv_error: bool,
     /// Status for the second `SETUP` (the stream) only, when it is not 200.
     pub stream_status: u16,
     /// Leave `eventPort` out of the first `SETUP` reply.
@@ -42,6 +44,7 @@ impl Default for Ap2Opts {
             pair_status: 200,
             setup_status: 200,
             stream_status: 200,
+            pair_tlv_error: false,
             no_event_port: false,
             info_features: (1 << 9) | (1 << 48),
             info_flags: 0x4,
@@ -254,6 +257,10 @@ async fn serve_control(
             ("POST", "/pair-setup") => {
                 let items = tlv8::decode(&req.body).unwrap_or_default();
                 match tlv8::find(&items, tlv8::STATE) {
+                    Some([1]) if opts.pair_tlv_error => (
+                        200,
+                        tlv8::encode(&[(tlv8::STATE, &[2]), (tlv8::ERROR, &[2])]),
+                    ),
                     Some([1]) => (
                         200,
                         tlv8::encode(&[
