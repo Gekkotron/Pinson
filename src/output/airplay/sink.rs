@@ -427,9 +427,15 @@ impl Shared {
                 V2Fail::Other(e) => return Err(io::Error::other(e.to_string())),
             };
             tracing::info!("AirPlay speaker {target} refused AirPlay 2 ({why}), using AirPlay 1");
-            self.v1_only.store(true, Ordering::Relaxed);
             let encrypt = self.discovery.airplay(target).is_some_and(|d| d.encrypt);
-            return self.handshake_v1(ip, port, encrypt).await;
+            let sink = self.handshake_v1(ip, port, encrypt).await?;
+            // Remembered only once AirPlay 1 has worked, and never for a
+            // hiccup (5xx, bad answer): a speaker that refuses AirPlay 1 too
+            // must get AirPlay 2 again on the next connect.
+            if !matches!(refusal, V2Fail::Soft(..)) {
+                self.v1_only.store(true, Ordering::Relaxed);
+            }
+            return Ok(sink);
         }
         let msg = match refusal {
             V2Fail::NeedsCode => {
@@ -1776,7 +1782,10 @@ mod tests {
             let (c, seen) = ap2_connector(&fake2, Some(v1.addr.port()), cfg());
             let _sink = connect(&c).await;
             assert_eq!(v1.methods()[0], "OPTIONS", "{opts:?}");
-            assert!(c.shared.v1_only.load(Ordering::Relaxed));
+            assert!(
+                !c.shared.v1_only.load(Ordering::Relaxed),
+                "a hiccup is not remembered: {opts:?}"
+            );
             assert!(seen.lock().unwrap().is_empty());
         }
     }
@@ -1913,13 +1922,18 @@ mod tests {
         .await;
         let (c, _) = connector_for(fake.addr().to_string(), Discovery::none(), cfg());
         // The fake answers ANNOUNCE & co. with 200 and no Transport, so AirPlay 1 fails
-        // later; what matters is that it was tried and remembered.
-        let _ = c.connect().await;
-        assert!(c.shared.v1_only.load(Ordering::Relaxed));
+        // later; what matters is that it was tried, and not remembered since it failed.
+        assert!(c.connect().await.is_err());
         assert!(
             fake.methods().contains(&"OPTIONS".to_string()),
             "AirPlay 1 was tried"
         );
+        assert!(
+            !c.shared.v1_only.load(Ordering::Relaxed),
+            "a failed AirPlay 1 handshake does not lock the speaker onto AirPlay 1"
+        );
+        let (_, proto, _, _) = c.shared.resolve().await.unwrap();
+        assert!(matches!(proto, Proto::V2), "AirPlay 2 is tried again");
     }
 
     #[tokio::test]
