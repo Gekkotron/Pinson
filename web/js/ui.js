@@ -14,7 +14,7 @@ import {
   unhideSong,
 } from './api.js';
 import { nextRepeat, repeatLabel } from './repeat.js';
-import { artworkAt, artworkFallback, isMissingFrame, rememberShown, shownSrc } from './artwork.js';
+import { artworkAt, artworkFallback, coverPx, drawnPx, isMissingFrame, rememberDrawnPx, rememberShown, shownSrc } from './artwork.js';
 import { artistNameHref } from './artist-page.js';
 import { firstArtist } from './hidden.js';
 import { go } from './router.js';
@@ -76,6 +76,9 @@ export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /**
  * A square cover. `size` in px (omit to fill the parent's width). `mosaic`: up to 4 URLs drawn
  * as a 2×2 grid (4 needed; fewer shows the first). No URL: a tidy placeholder.
+ *
+ * The picture is asked for at the size it is drawn (see `coverPx`). A cover that fills its
+ * parent is measured once laid out, and asked again bigger only if its box grows.
  */
 export function cover(url, { size, mosaic, cls = '', eager = false } = {}) {
   const box = h('div', { class: ('cover ' + cls).trim() });
@@ -84,8 +87,9 @@ export function cover(url, { size, mosaic, cls = '', eager = false } = {}) {
     box.style.height = size + 'px';
   }
   const urls = (mosaic || [url]).filter(Boolean);
-  const px = size ? Math.min(1200, Math.ceil((size * 2) / 60) * 60) : 1200;
+  let gone = false;
   const placeholder = () => {
+    gone = true;
     box.classList.add('cover-empty');
     box.replaceChildren(icon('music', { size: size ? Math.max(16, Math.round(size * 0.42)) : 72 }));
   };
@@ -95,35 +99,73 @@ export function cover(url, { size, mosaic, cls = '', eager = false } = {}) {
   }
   const tiles = urls.length >= 4 ? urls.slice(0, 4) : urls.slice(0, 1);
   if (tiles.length === 4) box.classList.add('cover-mosaic');
-  for (const u of tiles) {
-    const asked = artworkAt(u, tiles.length === 4 ? Math.ceil(px / 2) : px);
-    // Already drawn once (the list was rebuilt): show it at once, from the cache, no fade-in.
-    const known = shownSrc(asked);
-    const img = h('img', {
-      alt: '',
-      src: known || asked,
-      class: known ? 'loaded' : null,
-      loading: eager ? 'eager' : 'lazy',
-      decoding: known ? 'sync' : 'async',
-      referrerpolicy: 'no-referrer',
-      draggable: 'false',
-    });
-    // A music video without a 1280×720 frame: show its 320×180 one instead.
-    const fallBack = () => {
-      const next = artworkFallback(img.src);
-      if (!next) return false;
-      img.src = next;
-      return true;
-    };
-    img.addEventListener('load', () => {
-      if (isMissingFrame(img) && fallBack()) return;
-      img.classList.add('loaded');
-      rememberShown(asked, img.currentSrc || img.src);
-    });
-    img.addEventListener('error', () => fallBack() || placeholder());
-    box.append(img);
+  const pxFor = (width) => coverPx(tiles.length === 4 ? width / 2 : width, window.devicePixelRatio);
+
+  let shown = null;
+  const show = (pxOf) => {
+    shown = tiles.map((u) => coverImg(u, pxOf(u), { eager, fill: !size, onError: placeholder }));
+    // In front of anything added meanwhile (the Now page's animated cover).
+    box.prepend(...shown.map((c) => c.img));
+  };
+  if (size) {
+    show(() => pxFor(size));
+    return box;
   }
+  // Drawn before (a rebuilt list): show it at once from the cache, then grow if needed.
+  if (tiles.every(drawnPx)) show(drawnPx);
+  if (typeof ResizeObserver === 'undefined') {
+    if (!shown) show(() => 1200);
+    return box;
+  }
+  new ResizeObserver(([entry]) => {
+    const width = entry.contentRect.width;
+    if (!width || gone) return;
+    const px = pxFor(width);
+    if (!shown) show(() => px);
+    else for (const c of shown) c.grow(px);
+  }).observe(box);
   return box;
+}
+
+/** One cover picture asked for at `px`; `grow` asks again for a bigger one. */
+function coverImg(url, px, { eager, fill, onError }) {
+  let asked = artworkAt(url, px);
+  // Already drawn once (the list was rebuilt): show it at once, from the cache, no fade-in.
+  const known = shownSrc(asked);
+  const img = h('img', {
+    alt: '',
+    src: known || asked,
+    class: known ? 'loaded' : null,
+    loading: eager ? 'eager' : 'lazy',
+    decoding: known ? 'sync' : 'async',
+    referrerpolicy: 'no-referrer',
+    draggable: 'false',
+  });
+  // A music video without a 1280×720 frame: show its 320×180 one instead.
+  const fallBack = () => {
+    const next = artworkFallback(img.src);
+    if (!next) return false;
+    img.src = next;
+    return true;
+  };
+  img.addEventListener('load', () => {
+    if (isMissingFrame(img) && fallBack()) return;
+    img.classList.add('loaded');
+    rememberShown(asked, img.currentSrc || img.src);
+    if (fill) rememberDrawnPx(url, px);
+  });
+  img.addEventListener('error', () => fallBack() || onError());
+  return {
+    img,
+    grow(next) {
+      if (next <= px) return;
+      px = next;
+      const bigger = artworkAt(url, px);
+      if (bigger === asked) return; // a video frame: the same picture
+      asked = bigger;
+      img.src = shownSrc(asked) || asked; // the smaller one stays on screen until it loads
+    },
+  };
 }
 
 // ---------- buttons ----------
