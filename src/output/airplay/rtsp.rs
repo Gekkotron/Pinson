@@ -1,18 +1,18 @@
 //! Minimal RTSP client for RAOP (AirPlay 1): one TCP connection, one
 //! request in flight at a time.
 
-use super::packet::Cipher;
+use super::{
+    packet::Cipher,
+    secure::{Keys, Opener, Sealer, SecureRead, SecureWrite},
+};
 use std::{
     io,
     net::{IpAddr, SocketAddr},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{
-        TcpStream,
-        tcp::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    net::TcpStream,
     time::timeout,
 };
 
@@ -92,11 +92,12 @@ pub struct Ports {
 }
 
 pub struct Rtsp {
-    reader: BufReader<OwnedReadHalf>,
-    writer: OwnedWriteHalf,
+    reader: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
+    writer: Box<dyn AsyncWrite + Send + Unpin>,
     local: IpAddr,
     url: String,
-    sid: String,
+    sid: u32,
+    user_agent: String,
     client_id: String,
     active_remote: u32,
     cseq: u32,
@@ -105,23 +106,34 @@ pub struct Rtsp {
 
 impl Rtsp {
     pub async fn connect(addr: SocketAddr, client_id: &str) -> Result<Rtsp, RtspError> {
+        let agent = format!("Pinson/{}", env!("CARGO_PKG_VERSION"));
+        Rtsp::connect_with(addr, client_id, &agent).await
+    }
+
+    /// Like `connect`, with the `User-Agent` the speaker should see.
+    pub async fn connect_with(
+        addr: SocketAddr,
+        client_id: &str,
+        user_agent: &str,
+    ) -> Result<Rtsp, RtspError> {
         let stream = timeout(TIMEOUT, TcpStream::connect(addr))
             .await
             .map_err(|_| timed_out())??;
         let _ = stream.set_nodelay(true);
         let local = stream.local_addr()?.ip();
         let (r, w) = stream.into_split();
-        let sid = rand::random::<u32>().to_string();
+        let sid = rand::random::<u32>();
         let url = match local {
             IpAddr::V4(ip) => format!("rtsp://{ip}/{sid}"),
             IpAddr::V6(ip) => format!("rtsp://[{ip}]/{sid}"),
         };
         Ok(Rtsp {
-            reader: BufReader::new(r),
-            writer: w,
+            reader: BufReader::new(Box::new(r)),
+            writer: Box::new(w),
             local,
             url,
             sid,
+            user_agent: user_agent.to_string(),
             client_id: client_id.to_string(),
             active_remote: rand::random(),
             cseq: 0,
@@ -137,6 +149,78 @@ impl Rtsp {
         &self.url
     }
 
+    /// The session number already used in the request URL.
+    pub fn session_id(&self) -> u32 {
+        self.sid
+    }
+
+    /// Switches both directions to the encrypted channel. Fails if the
+    /// reader still holds bytes that arrived before the keys were agreed.
+    pub fn upgrade(&mut self, keys: &Keys) -> Result<(), RtspError> {
+        if !self.reader.buffer().is_empty() {
+            return Err(RtspError::Bad(
+                "unread bytes before the encrypted upgrade".into(),
+            ));
+        }
+        let idle_reader: Box<dyn AsyncRead + Send + Unpin> = Box::new(tokio::io::empty());
+        let idle_writer: Box<dyn AsyncWrite + Send + Unpin> = Box::new(tokio::io::sink());
+        let reader = std::mem::replace(&mut self.reader, BufReader::new(idle_reader)).into_inner();
+        let writer = std::mem::replace(&mut self.writer, idle_writer);
+        self.reader = BufReader::new(Box::new(SecureRead::new(reader, Opener::new(&keys.read))));
+        self.writer = Box::new(SecureWrite::new(writer, Sealer::new(&keys.write)));
+        Ok(())
+    }
+
+    pub async fn post(
+        &mut self,
+        uri: &str,
+        headers: &[(&str, String)],
+        ct_body: Option<(&str, &[u8])>,
+    ) -> Result<Response, RtspError> {
+        self.request("POST", uri, headers, ct_body).await
+    }
+
+    pub async fn get(&mut self, uri: &str) -> Result<Response, RtspError> {
+        self.request("GET", uri, &[], None).await
+    }
+
+    pub async fn setup_plist(&mut self, body: &[u8]) -> Result<Response, RtspError> {
+        let url = self.url.clone();
+        self.request(
+            "SETUP",
+            &url,
+            &[],
+            Some(("application/x-apple-binary-plist", body)),
+        )
+        .await
+    }
+
+    pub async fn record_ap2(&mut self) -> Result<(), RtspError> {
+        let url = self.url.clone();
+        self.request("RECORD", &url, &[], None).await.map(|_| ())
+    }
+
+    pub async fn teardown_ap2(&mut self) -> Result<(), RtspError> {
+        let url = self.url.clone();
+        let mut body = Vec::new();
+        plist::to_writer_binary(&mut body, &plist::Dictionary::new())
+            .map_err(|e| RtspError::Bad(format!("empty plist: {e}")))?;
+        self.request(
+            "TEARDOWN",
+            &url,
+            &[],
+            Some(("application/x-apple-binary-plist", &body)),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn feedback(&mut self) -> Result<(), RtspError> {
+        self.request("POST", "/feedback", &[], None)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn request(
         &mut self,
         method: &'static str,
@@ -146,12 +230,8 @@ impl Rtsp {
     ) -> Result<Response, RtspError> {
         self.cseq += 1;
         let mut head = format!(
-            "{method} {uri} RTSP/1.0\r\nCSeq: {}\r\nUser-Agent: Pinson/{}\r\nClient-Instance: {}\r\nDACP-ID: {}\r\nActive-Remote: {}\r\n",
-            self.cseq,
-            env!("CARGO_PKG_VERSION"),
-            self.client_id,
-            self.client_id,
-            self.active_remote
+            "{method} {uri} RTSP/1.0\r\nCSeq: {}\r\nUser-Agent: {}\r\nClient-Instance: {}\r\nDACP-ID: {}\r\nActive-Remote: {}\r\n",
+            self.cseq, self.user_agent, self.client_id, self.client_id, self.active_remote
         );
         if let Some(s) = &self.session {
             head.push_str(&format!("Session: {s}\r\n"));
@@ -176,6 +256,7 @@ impl Rtsp {
         }
         let resp = timeout(TIMEOUT, async {
             self.writer.write_all(&out).await?;
+            self.writer.flush().await?;
             self.read_response().await
         })
         .await
@@ -252,7 +333,7 @@ impl Rtsp {
         remote: IpAddr,
         cipher: Option<&Cipher>,
     ) -> Result<(), RtspError> {
-        let body = sdp(&self.sid, self.local, remote, cipher);
+        let body = sdp(&self.sid.to_string(), self.local, remote, cipher);
         let url = self.url.clone();
         self.request(
             "ANNOUNCE",
@@ -668,5 +749,113 @@ mod tests {
         let mut c = Rtsp::connect(addr, "0123456789ABCDEF").await.unwrap();
         let e = c.options().await.unwrap_err();
         assert!(matches!(e, RtspError::Bad(_)), "{e:?}");
+    }
+
+    fn keys() -> Keys {
+        Keys {
+            write: [7; 32],
+            read: [9; 32],
+        }
+    }
+
+    #[tokio::test]
+    async fn upgrade_encrypts_following_requests() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (s, _) = l.accept().await.unwrap();
+            let (mut r, mut w) = s.into_split();
+            let mut buf = vec![0u8; 4096];
+            let n = r.read(&mut buf).await.unwrap();
+            assert!(buf[..n].starts_with(b"POST /pair-setup RTSP/1.0\r\n"));
+            w.write_all(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n")
+                .await
+                .unwrap();
+            // Mirrored keys: the client's write key is the server's read key.
+            let mut opener = Opener::new(&[7; 32]);
+            let mut sealer = Sealer::new(&[9; 32]);
+            let mut raw = Vec::new();
+            let plain = loop {
+                let n = r.read(&mut buf).await.unwrap();
+                assert!(n > 0, "client closed");
+                raw.extend_from_slice(&buf[..n]);
+                let plain = opener.open(&mut raw).unwrap();
+                if !plain.is_empty() {
+                    break plain;
+                }
+            };
+            assert!(plain.starts_with(b"POST /feedback RTSP/1.0\r\n"));
+            w.write_all(&sealer.seal(b"RTSP/1.0 200 OK\r\nCSeq: 2\r\n\r\n"))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let mut c = Rtsp::connect_with(addr, "0123456789ABCDEF", "AirPlay/550.10")
+            .await
+            .unwrap();
+        c.post("/pair-setup", &[], None).await.unwrap();
+        c.upgrade(&keys()).unwrap();
+        c.feedback().await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn upgrade_with_buffered_bytes_is_bad() {
+        let addr = raw_reply(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\nEXTRA".to_vec()).await;
+        let mut c = Rtsp::connect(addr, "0123456789ABCDEF").await.unwrap();
+        c.options().await.unwrap();
+        let e = c.upgrade(&keys()).unwrap_err();
+        assert!(matches!(e, RtspError::Bad(_)), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn ap2_user_agent_header() {
+        let f = ok_fake().await;
+        let mut c = Rtsp::connect_with(f.addr, "0123456789ABCDEF", "AirPlay/550.10")
+            .await
+            .unwrap();
+        c.get("/info").await.unwrap();
+        let reqs = f.reqs.lock().unwrap().clone();
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].uri, "/info");
+        assert_eq!(reqs[0].h("User-Agent"), Some("AirPlay/550.10"));
+    }
+
+    #[tokio::test]
+    async fn teardown_ap2_sends_empty_plist() {
+        let f = ok_fake().await;
+        let mut c = Rtsp::connect(f.addr, "0123456789ABCDEF").await.unwrap();
+        c.teardown_ap2().await.unwrap();
+        let reqs = f.reqs.lock().unwrap().clone();
+        assert_eq!(reqs[0].method, "TEARDOWN");
+        assert_eq!(reqs[0].uri, c.url());
+        assert_eq!(
+            reqs[0].h("Content-Type"),
+            Some("application/x-apple-binary-plist")
+        );
+        let v: plist::Value = plist::from_bytes(&reqs[0].body).unwrap();
+        assert!(v.as_dictionary().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn setup_plist_content_type() {
+        let f = ok_fake().await;
+        let mut c = Rtsp::connect(f.addr, "0123456789ABCDEF").await.unwrap();
+        c.setup_plist(b"bplist00").await.unwrap();
+        c.record_ap2().await.unwrap();
+        let reqs = f.reqs.lock().unwrap().clone();
+        assert_eq!(reqs[0].method, "SETUP");
+        assert_eq!(reqs[0].uri, c.url());
+        assert_eq!(
+            reqs[0].h("Content-Type"),
+            Some("application/x-apple-binary-plist")
+        );
+        assert_eq!(reqs[0].body, b"bplist00");
+        assert_eq!(reqs[1].method, "RECORD");
+        assert_eq!(reqs[1].h("Session"), None);
+        assert_eq!(
+            c.session_id().to_string(),
+            c.url().rsplit('/').next().unwrap()
+        );
     }
 }
