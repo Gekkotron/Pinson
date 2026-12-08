@@ -49,10 +49,7 @@ async fn pair_round(rtsp: &mut Rtsp, body: &[u8]) -> Result<Vec<(u8, Vec<u8>)>, 
     let resp = rtsp
         .post(
             "/pair-setup",
-            &[
-                ("X-Apple-HKP", "4".to_string()),
-                ("Content-Type", "application/octet-stream".to_string()),
-            ],
+            &[("X-Apple-HKP", "4".to_string())],
             Some(("application/octet-stream", body)),
         )
         .await
