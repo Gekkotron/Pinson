@@ -26,6 +26,10 @@ pub(crate) struct Ap2Opts {
     pub pair_status: u16,
     /// Status for every `SETUP`.
     pub setup_status: u16,
+    /// Status for the second `SETUP` (the stream) only, when it is not 200.
+    pub stream_status: u16,
+    /// Leave `eventPort` out of the first `SETUP` reply.
+    pub no_event_port: bool,
     /// The `features` value `GET /info` reports.
     pub info_features: u64,
     /// The `statusFlags` value `GET /info` reports.
@@ -37,6 +41,8 @@ impl Default for Ap2Opts {
         Self {
             pair_status: 200,
             setup_status: 200,
+            stream_status: 200,
+            no_event_port: false,
             info_features: (1 << 9) | (1 << 48),
             info_flags: 0x4,
         }
@@ -50,6 +56,7 @@ struct Rec {
     syncs: Vec<(u8, u32, u32)>,
     shk: Option<[u8; 32]>,
     event_reply: Option<u16>,
+    event_closed: bool,
 }
 
 pub(crate) struct FakeAp2 {
@@ -174,7 +181,16 @@ async fn event_task(
     let Ok((mut s, _)) = listener.accept().await else {
         return;
     };
-    recorded.notified().await;
+    let mut probe = [0u8; 1];
+    tokio::select! {
+        () = recorded.notified() => {}
+        n = s.read(&mut probe) => {
+            if !n.is_ok_and(|n| n > 0) {
+                rec.lock().unwrap().event_closed = true;
+            }
+            return;
+        }
+    }
     // Here the speaker is the RTSP client: it seals with the sender's read
     // key and opens with the sender's write key.
     let keys = event_keys(&k);
@@ -274,6 +290,13 @@ async fn serve_control(
                     .and_then(|a| a.first())
                     .and_then(Value::as_dictionary)
                 {
+                    if opts.stream_status != 200 {
+                        let status = opts.stream_status;
+                        if !c.reply(&cseq, status, &[]).await {
+                            return;
+                        }
+                        continue;
+                    }
                     if let Some(shk) = s.get("shk").and_then(Value::as_data) {
                         rec.lock().unwrap().shk = shk.try_into().ok();
                     }
@@ -294,7 +317,9 @@ async fn serve_control(
                         rec.clone(),
                     ));
                     let mut d = Dictionary::new();
-                    d.insert("eventPort".into(), Value::Integer(port.into()));
+                    if !opts.no_event_port {
+                        d.insert("eventPort".into(), Value::Integer(port.into()));
+                    }
                     (200, bplist(d))
                 }
             }
@@ -442,6 +467,11 @@ impl FakeAp2 {
     /// The status the sender answered the speaker's event request with.
     pub fn event_reply(&self) -> Option<u16> {
         self.rec.lock().unwrap().event_reply
+    }
+
+    /// `true` once the sender closed the event connection before RECORD.
+    pub fn event_closed(&self) -> bool {
+        self.rec.lock().unwrap().event_closed
     }
 
     /// Closes the RTSP connection, like another sender taking the speaker.

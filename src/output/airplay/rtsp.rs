@@ -1,5 +1,5 @@
-//! Minimal RTSP client for RAOP (AirPlay 1): one TCP connection, one
-//! request in flight at a time.
+//! Minimal RTSP client for AirPlay 1 (RAOP) and AirPlay 2: one TCP
+//! connection, one request in flight at a time.
 
 use super::{
     packet::Cipher,

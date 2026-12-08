@@ -266,7 +266,10 @@ impl State {
         }
         let mut airplay: Vec<AirplayDevice> = Vec::new();
         let mut seen: Vec<&str> = Vec::new();
-        for raop in self.raop.values() {
+        // Two `_raop` records with one id: the lowest full name wins, every time.
+        let mut raops: Vec<(&String, &AirplayDevice)> = self.raop.iter().collect();
+        raops.sort_by_key(|(name, _)| *name);
+        for (_, raop) in raops {
             if seen.contains(&raop.id.as_str()) {
                 continue;
             }
@@ -857,6 +860,20 @@ mod tests {
         assert_eq!(found[0].raop_port, None);
         assert_eq!(found[0].ap2_port, Some(7000));
         assert!(!found[0].encrypt);
+    }
+
+    #[test]
+    fn two_raop_records_with_one_id_pick_the_lowest_name() {
+        for _ in 0..8 {
+            let mut st = State::default();
+            st.raop
+                .insert("b._raop".into(), raop_dev("10.0.0.9", "Second"));
+            st.raop
+                .insert("a._raop".into(), raop_dev("10.0.0.3", "First"));
+            let found = st.found().airplay;
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].name, "First");
+        }
     }
 
     #[test]

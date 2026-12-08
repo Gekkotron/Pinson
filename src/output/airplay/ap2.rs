@@ -179,7 +179,13 @@ pub fn parse_event_port(plist: &[u8]) -> Option<u16> {
 }
 
 /// Second SETUP body: one realtime ALAC stream.
-pub fn setup_stream_body(shk: &[u8; 32], control_port: u16, stream_id: u32) -> Vec<u8> {
+/// `latency_frames` is the configured latency at 44.1 kHz; `latencyMax` is never below 88200.
+pub fn setup_stream_body(
+    shk: &[u8; 32],
+    control_port: u16,
+    stream_id: u32,
+    latency_frames: u32,
+) -> Vec<u8> {
     let mut s = Dictionary::new();
     s.insert("type".into(), uval(96));
     s.insert("ct".into(), uval(2));
@@ -189,7 +195,7 @@ pub fn setup_stream_body(shk: &[u8; 32], control_port: u16, stream_id: u32) -> V
     s.insert("shk".into(), Value::Data(shk.to_vec()));
     s.insert("controlPort".into(), uval(control_port.into()));
     s.insert("latencyMin".into(), uval(11_025));
-    s.insert("latencyMax".into(), uval(88_200));
+    s.insert("latencyMax".into(), uval(88_200.max(latency_frames).into()));
     s.insert("isMedia".into(), true.into());
     s.insert("audioMode".into(), "default".into());
     s.insert("supportsDynamicStreamID".into(), false.into());
@@ -457,7 +463,7 @@ mod tests {
 
     #[test]
     fn stream_body_matches_facts_table() {
-        let d = dict(&setup_stream_body(&[7; 32], 6001, 99));
+        let d = dict(&setup_stream_body(&[7; 32], 6001, 99, 88_200));
         let s = d["streams"].as_array().unwrap();
         assert_eq!(s.len(), 1);
         let s = s[0].as_dictionary().unwrap();
@@ -479,6 +485,12 @@ mod tests {
         assert_eq!(s["audioMode"].as_string(), Some("default"));
         assert_eq!(s["supportsDynamicStreamID"].as_boolean(), Some(false));
         assert_eq!(s.len(), 13);
+        let long = dict(&setup_stream_body(&[7; 32], 6001, 99, 132_300));
+        let long = long["streams"].as_array().unwrap()[0]
+            .as_dictionary()
+            .unwrap();
+        assert_eq!(uint(long, "latencyMax"), Some(132_300));
+        assert_eq!(uint(long, "latencyMin"), Some(11_025));
     }
 
     #[test]

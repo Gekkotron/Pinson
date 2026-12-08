@@ -228,6 +228,23 @@ fn typed_target(address: &str) -> (String, Option<u16>) {
     }
 }
 
+fn log_refused(target: &str, why: &str) {
+    tracing::warn!(
+        "AirPlay speaker {target} refused Pinson ({why}): it may need a password or a code, which Pinson doesn't support yet"
+    );
+}
+
+/// Aborts the event task when dropped, unless the session took it over.
+struct EventGuard(Option<JoinHandle<()>>);
+
+impl Drop for EventGuard {
+    fn drop(&mut self) {
+        if let Some(t) = self.0.take() {
+            t.abort();
+        }
+    }
+}
+
 /// Which protocol a connect uses.
 #[derive(Clone, Copy, Debug)]
 enum Proto {
@@ -239,8 +256,10 @@ enum Proto {
 enum V2Fail {
     /// The speaker asks for a PIN or a password.
     NeedsCode,
-    /// The speaker refused Pinson; the text says how.
+    /// The speaker refused Pinson with a 4xx; the text says how.
     Rejected(String),
+    /// A 5xx or an unusable answer: AirPlay 1 is worth a try, else the writer retries.
+    Soft(String, io::Error),
     /// Anything else, already reported to the player.
     Other(io::Error),
 }
@@ -348,9 +367,7 @@ impl Shared {
             }
             Failure::Refused => {
                 if let RtspError::Status(status, method) = &e {
-                    tracing::warn!(
-                        "AirPlay speaker {target} refused Pinson ({status} on {method})"
-                    );
+                    log_refused(target, &format!("{status} on {method}"));
                 }
                 (self.external)(External::Pause);
             }
@@ -364,16 +381,21 @@ impl Shared {
             PairError::NeedsCode => V2Fail::NeedsCode,
             PairError::Refused(453) => V2Fail::Other(self.fail(RtspError::Status(453, "POST"))),
             PairError::Refused(c) => V2Fail::Rejected(format!("{c} on POST")),
-            PairError::Bad(s) => V2Fail::Rejected(s),
-            PairError::Rtsp(e) => V2Fail::Other(self.fail(e)),
+            PairError::Bad(s) => V2Fail::Soft(s.clone(), io::Error::other(s)),
+            PairError::Rtsp(e) => self.step_fail(e),
         }
     }
 
-    /// A refusal on SETUP can fall back to AirPlay 1; everything else cannot.
-    fn setup_fail(&self, e: RtspError) -> V2Fail {
-        match e.kind() {
-            Failure::Refused => V2Fail::Rejected(e.to_string()),
-            _ => V2Fail::Other(self.fail(e)),
+    /// Sorts a failed AirPlay 2 step: a 4xx is a refusal, a 5xx or a bad
+    /// answer may fall back to AirPlay 1, I/O errors and 453 go the usual way.
+    fn step_fail(&self, e: RtspError) -> V2Fail {
+        match &e {
+            RtspError::Status(453, _) | RtspError::Io(_) => V2Fail::Other(self.fail(e)),
+            RtspError::Status(c, m) if (400..500).contains(c) => {
+                V2Fail::Rejected(format!("{c} on {m}"))
+            }
+            RtspError::Status(c, m) => V2Fail::Soft(format!("{c} on {m}"), io::Error::other(e)),
+            RtspError::Bad(s) => V2Fail::Soft(s.clone(), io::Error::other(e)),
         }
     }
 
@@ -399,7 +421,12 @@ impl Shared {
     ) -> io::Result<RaopSink> {
         let target = &self.address;
         if let Some(port) = v1_port {
-            tracing::info!("AirPlay speaker {target} won't pair, using AirPlay 1");
+            let why = match &refusal {
+                V2Fail::NeedsCode => "470 on POST".to_string(),
+                V2Fail::Rejected(w) | V2Fail::Soft(w, _) => w.clone(),
+                V2Fail::Other(e) => return Err(io::Error::other(e.to_string())),
+            };
+            tracing::info!("AirPlay speaker {target} refused AirPlay 2 ({why}), using AirPlay 1");
             self.v1_only.store(true, Ordering::Relaxed);
             let encrypt = self.discovery.airplay(target).is_some_and(|d| d.encrypt);
             return self.handshake_v1(ip, port, encrypt).await;
@@ -412,10 +439,10 @@ impl Shared {
                 "the speaker asks for a code".to_string()
             }
             V2Fail::Rejected(why) => {
-                tracing::warn!("AirPlay speaker {target} refused Pinson ({why})");
+                log_refused(target, &why);
                 format!("the speaker refused Pinson ({why})")
             }
-            V2Fail::Other(e) => return Err(e),
+            V2Fail::Soft(_, e) | V2Fail::Other(e) => return Err(e),
         };
         (self.external)(External::Pause);
         Err(io::Error::other(msg))
@@ -480,7 +507,7 @@ impl Shared {
             .await
             .map_err(|e| self.pair_fail(e))?;
         rtsp.upgrade(&control_keys(&k))
-            .map_err(|e| other(self.fail(e)))?;
+            .map_err(|e| self.step_fail(e))?;
 
         let (control, timing, audio) = bind_udp(addr).await.map_err(other)?;
         let timing_port = timing.local_addr().map_err(other)?.port();
@@ -489,25 +516,30 @@ impl Shared {
         let resp = rtsp
             .setup_plist(&body)
             .await
-            .map_err(|e| self.setup_fail(e))?;
+            .map_err(|e| self.step_fail(e))?;
         let event_port = parse_event_port(&resp.body).ok_or_else(|| {
-            other(self.fail(RtspError::Bad("SETUP reply has no event port".into())))
+            self.step_fail(RtspError::Bad("SETUP reply has no event port".into()))
         })?;
-        let mut extra = Vec::new();
+        let mut events = EventGuard(None);
         match timeout(COMMAND_TIMEOUT, TcpStream::connect((ip, event_port))).await {
-            Ok(Ok(stream)) => extra.push(tokio::spawn(serve_events(stream, k))),
+            Ok(Ok(stream)) => events.0 = Some(tokio::spawn(serve_events(stream, k))),
             Ok(Err(e)) => tracing::warn!("AirPlay {}: no event connection: {e}", self.address),
             Err(_) => tracing::warn!("AirPlay {}: the event connection timed out", self.address),
         }
 
         let shk: [u8; 32] = rand::random();
-        let body = setup_stream_body(&shk, control_port, rtsp.session_id());
+        let body = setup_stream_body(
+            &shk,
+            control_port,
+            rtsp.session_id(),
+            self.cfg.latency_frames(),
+        );
         let resp = rtsp
             .setup_plist(&body)
             .await
-            .map_err(|e| self.setup_fail(e))?;
+            .map_err(|e| self.step_fail(e))?;
         let (data, remote_control) = parse_stream_ports(&resp.body).ok_or_else(|| {
-            other(self.fail(RtspError::Bad("SETUP reply has no stream ports".into())))
+            self.step_fail(RtspError::Bad("SETUP reply has no stream ports".into()))
         })?;
         let ports = Ports {
             server: data,
@@ -515,7 +547,7 @@ impl Shared {
             timing: 0,
         };
 
-        rtsp.record_ap2().await.map_err(|e| other(self.fail(e)))?;
+        rtsp.record_ap2().await.map_err(|e| self.step_fail(e))?;
         let volume = *self.volume.borrow();
         if let Some(v) = volume {
             rtsp.set_volume(volume_db(v.level, v.muted))
@@ -535,7 +567,7 @@ impl Shared {
             ts: rand::random(),
             ssrc: rand::random(),
             volume,
-            extra,
+            extra: events.0.take().into_iter().collect(),
         }))
     }
 
@@ -1721,6 +1753,66 @@ mod tests {
         let _sink = connect(&c).await;
         assert_eq!(v1.methods()[0], "OPTIONS");
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ap2_server_error_falls_back_to_v1() {
+        for opts in [
+            Ap2Opts {
+                setup_status: 500,
+                ..Ap2Opts::default()
+            },
+            Ap2Opts {
+                stream_status: 500,
+                ..Ap2Opts::default()
+            },
+            Ap2Opts {
+                no_event_port: true,
+                ..Ap2Opts::default()
+            },
+        ] {
+            let fake2 = FakeAp2::start(opts).await;
+            let v1 = FakeReceiver::start(HashMap::new()).await;
+            let (c, seen) = ap2_connector(&fake2, Some(v1.addr.port()), cfg());
+            let _sink = connect(&c).await;
+            assert_eq!(v1.methods()[0], "OPTIONS", "{opts:?}");
+            assert!(c.shared.v1_only.load(Ordering::Relaxed));
+            assert!(seen.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn ap2_server_error_without_v1_retries_without_pause() {
+        for opts in [
+            Ap2Opts {
+                setup_status: 500,
+                ..Ap2Opts::default()
+            },
+            Ap2Opts {
+                no_event_port: true,
+                ..Ap2Opts::default()
+            },
+        ] {
+            let (_fake, c, seen) = ap2_up(opts).await;
+            assert!(c.connect().await.is_err());
+            assert!(seen.lock().unwrap().is_empty(), "{opts:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ap2_failed_handshake_closes_the_event_connection() {
+        let (fake, c, _) = ap2_up(Ap2Opts {
+            stream_status: 500,
+            ..Ap2Opts::default()
+        })
+        .await;
+        assert!(c.connect().await.is_err());
+        wait_for(
+            "the event connection to close",
+            Duration::from_secs(2),
+            || fake.event_closed(),
+        )
+        .await;
     }
 
     #[tokio::test]
