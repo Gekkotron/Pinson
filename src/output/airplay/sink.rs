@@ -198,7 +198,8 @@ fn not_found(address: &str) -> io::Error {
 impl Shared {
     async fn resolve(&self) -> io::Result<(SocketAddr, bool)> {
         if let Some(dev) = self.discovery.airplay(&self.address) {
-            return Ok((dev.addr, dev.encrypt));
+            let port = dev.raop_port.unwrap_or(DEFAULT_PORT);
+            return Ok((SocketAddr::new(dev.ip, port), dev.encrypt));
         }
         // `host:port` as given; a bare host gets the default RAOP port.
         let target = if self.address.contains(':') {
@@ -821,7 +822,9 @@ mod tests {
                 id: "0A1B2C3D4E5F".into(),
                 name: "Kitchen".into(),
                 model: None,
-                addr: fake.addr,
+                ip: fake.addr.ip(),
+                raop_port: Some(fake.addr.port()),
+                ap2_port: None,
                 encrypt: true,
             }],
             ..Found::default()
@@ -1183,7 +1186,12 @@ mod tests {
                     id: "0A1B2C3D4E5F".into(),
                     name: "Live".into(),
                     model: None,
-                    addr: addr.parse().expect("RAOP_TEST_ADDR is host:port"),
+                    ip: addr
+                        .parse::<SocketAddr>()
+                        .expect("RAOP_TEST_ADDR is host:port")
+                        .ip(),
+                    raop_port: Some(addr.parse::<SocketAddr>().unwrap().port()),
+                    ap2_port: None,
                     encrypt: true,
                 }],
                 ..Found::default()
