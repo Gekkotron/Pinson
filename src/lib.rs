@@ -34,6 +34,7 @@ pub mod playlists;
 pub mod queue;
 pub mod radio;
 pub mod search;
+pub mod search_history;
 pub mod smart;
 pub mod song;
 pub mod source;

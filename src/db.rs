@@ -158,6 +158,15 @@ CREATE INDEX history_song ON history(song_id);
 CREATE INDEX history_played_at ON history(played_at);
 ";
 
+/// Recent searches; `key` is the query tidied and lowercase (see `search_history`).
+const SCHEMA_V5: &str = "
+CREATE TABLE search_history (
+    key TEXT PRIMARY KEY,
+    query TEXT NOT NULL,
+    searched_at TEXT NOT NULL
+);
+";
+
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
@@ -241,6 +250,7 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
         (2, SCHEMA_V2),
         (3, SCHEMA_V3),
         (4, SCHEMA_V4),
+        (5, SCHEMA_V5),
     ] {
         if version < target {
             tx.execute_batch(schema)?;
@@ -365,7 +375,7 @@ mod tests {
     fn open_creates_the_schema() {
         let dir = TempDir::new("schema");
         let db = Db::open(&dir.0.join("pinson.db")).unwrap();
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
         let tables: Vec<String> = db
             .with(|c| {
                 let mut stmt = c.prepare(
@@ -385,6 +395,7 @@ mod tests {
                 "history",
                 "playlist_songs",
                 "playlists",
+                "search_history",
                 "settings",
                 "songs"
             ]
@@ -400,7 +411,7 @@ mod tests {
         drop(db);
         let db = Db::open(&path).unwrap();
         assert_eq!(db.setting("k").unwrap().as_deref(), Some("v"));
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
     }
 
     #[test]
@@ -414,7 +425,7 @@ mod tests {
             conn.pragma_update(None, "user_version", 1).unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
         assert!(
             db.with(|c| c.prepare("SELECT key FROM hidden_artists").map(|_| ()))
                 .is_ok()
@@ -435,7 +446,7 @@ mod tests {
                 .unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
         assert_eq!(db.setting("k").unwrap().as_deref(), Some("v"));
         let follows: i64 = db
             .with(|c| c.query_row("SELECT COUNT(*) FROM followed_artists", [], |r| r.get(0)))
@@ -527,7 +538,7 @@ mod tests {
         assert_eq!(favorites.list()[1], liked[1]);
         history.record(&liked[0]).unwrap();
         assert_eq!(history.page(None, None, 1).unwrap()[0].id, 21);
-        assert_eq!(user_version(&Db::open(&path).unwrap()), 4);
+        assert_eq!(user_version(&Db::open(&path).unwrap()), 5);
     }
 
     #[test]

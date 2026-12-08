@@ -39,6 +39,14 @@ const enc = encodeURIComponent;
 /** Autocomplete rows for a half-typed search: `[{ text, runs: [{ text, bold }] }]`. Pass a signal to cancel. */
 export const searchSuggestions = (q, signal) => get('/api/search/suggestions?q=' + enc(q), signal);
 
+// ---------- recent searches ----------
+/** `[{ query, searchedAt }]`, newest first; shared by every device. */
+export const searchHistory = (signal) => get('/api/search/history', signal);
+/** Remembers a search the user acted on; the same text again moves it to the top. */
+export const rememberSearch = (query) => send('POST', '/api/search/history', { query });
+export const forgetSearch = (query) => send('DELETE', `/api/search/history/${enc(query)}`);
+export const clearSearchHistory = () => send('DELETE', '/api/search/history');
+
 // ---------- queue ----------
 // The server takes 1-500 songs per queue call; longer lists are cut here, in one place.
 const MAX_QUEUE_SONGS = 500;
