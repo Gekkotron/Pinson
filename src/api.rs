@@ -39,6 +39,7 @@ use crate::playlists::{AddSongsOutcome, PlaylistError, PlaylistSummary, Playlist
 use crate::queue::{AddAt, EntryId};
 use crate::radio::Radio;
 use crate::search::{Searcher, Suggestion};
+use crate::search_history::{self, RecentSearch, SearchHistory};
 use crate::song::Song;
 use crate::speakers::{Speaker, SpeakerChange, SpeakerControl, SpeakerError, WaitingSpeaker};
 
@@ -118,6 +119,13 @@ pub fn router(services: Services) -> Router {
     Router::new()
         .route("/api/search", get(search))
         .route("/api/search/suggestions", get(search_suggestions))
+        .route(
+            "/api/search/history",
+            get(search_history_list)
+                .post(search_history_add)
+                .delete(search_history_clear),
+        )
+        .route("/api/search/history/{query}", delete(search_history_remove))
         .route("/api/albums/{id}", get(album_get))
         .route("/api/artists/lookup", get(artist_lookup))
         .route("/api/artists/{id}", get(artist_get))
@@ -336,6 +344,68 @@ async fn search(
             Ok(Json(found).into_response())
         }
     }
+}
+
+/// Recent searches live in the shared database.
+fn search_history(app: &Services) -> SearchHistory {
+    SearchHistory::new(app.db.clone())
+}
+
+/// `GET /api/search/history`: recent searches, newest first.
+async fn search_history_list(State(app): State<Services>) -> ApiResult<Json<Vec<RecentSearch>>> {
+    Ok(Json(search_history(&app).list()?))
+}
+
+#[derive(Deserialize)]
+struct RecentSearchBody {
+    query: String,
+}
+
+/// `POST /api/search/history`: remembers a search the user acted on.
+async fn search_history_add(
+    State(app): State<Services>,
+    body: Result<Json<RecentSearchBody>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let Json(RecentSearchBody { query }) =
+        body.map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.body_text()))?;
+    let query = search_history::tidy(&query);
+    if query.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "query must not be blank".into(),
+        ));
+    }
+    if query.chars().count() > search_history::MAX_CHARS {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "query must be at most {} characters",
+                search_history::MAX_CHARS
+            ),
+        ));
+    }
+    search_history(&app).record(&query)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/search/history/{query}`: forgets one search.
+async fn search_history_remove(
+    State(app): State<Services>,
+    Path(query): Path<String>,
+) -> ApiResult<StatusCode> {
+    if !search_history(&app).remove(&query)? {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!("{query:?} is not a recent search"),
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/search/history`: forgets every search.
+async fn search_history_clear(State(app): State<Services>) -> ApiResult<StatusCode> {
+    search_history(&app).clear()?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Answers a collection lookup: 404 when unknown, 502 on an upstream error.

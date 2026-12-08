@@ -6084,3 +6084,80 @@ async fn backup_restore_accepts_a_large_file() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["plays"], 20_000);
 }
+
+fn recent_queries(body: &Value) -> Vec<&str> {
+    body.as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["query"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn search_history_starts_empty() {
+    let (status, body) = send(&app(), "GET", "/api/search/history", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!([]));
+}
+
+#[tokio::test]
+async fn search_history_records_newest_first_without_duplicates() {
+    let app = app();
+    for q in ["daft punk", "abba", "  Daft  Punk "] {
+        let (status, _) = send(
+            &app,
+            "POST",
+            "/api/search/history",
+            Some(json!({ "query": q })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let (_, body) = send(&app, "GET", "/api/search/history", None).await;
+    assert_eq!(recent_queries(&body), ["Daft Punk", "abba"]);
+    let at = body[0]["searchedAt"].as_str().unwrap();
+    assert!(chrono::DateTime::parse_from_rfc3339(at).is_ok(), "{at}");
+}
+
+#[tokio::test]
+async fn search_history_rejects_blank_long_or_malformed_queries() {
+    let app = app();
+    let long = "x".repeat(pinson::search_history::MAX_CHARS + 1);
+    for body in [
+        json!({ "query": "  " }),
+        json!({ "query": long }),
+        json!({ "q": "abba" }),
+    ] {
+        let (status, reply) = send(&app, "POST", "/api/search/history", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(reply["error"].is_string());
+    }
+    let (_, body) = send(&app, "GET", "/api/search/history", None).await;
+    assert_eq!(body, json!([]));
+}
+
+#[tokio::test]
+async fn search_history_remove_one_and_clear() {
+    let app = app();
+    for q in ["AC/DC", "abba", "daft punk"] {
+        send(
+            &app,
+            "POST",
+            "/api/search/history",
+            Some(json!({ "query": q })),
+        )
+        .await;
+    }
+    let (status, _) = send(&app, "DELETE", "/api/search/history/ac%2Fdc", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = send(&app, "DELETE", "/api/search/history/ac%2Fdc", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body["error"].is_string());
+    let (_, body) = send(&app, "GET", "/api/search/history", None).await;
+    assert_eq!(recent_queries(&body), ["daft punk", "abba"]);
+
+    let (status, _) = send(&app, "DELETE", "/api/search/history", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = send(&app, "GET", "/api/search/history", None).await;
+    assert_eq!(body, json!([]));
+}

@@ -270,6 +270,73 @@ Suggestion fields:
 
 Debounce the calls while the user types, drop any answer that is not for the latest text, and stay silent on errors.
 
+### GET /api/search/history
+
+Recent searches, newest first. They are kept on the server, so every device sees the same list. Pinson keeps the 50 newest.
+
+Request:
+
+```http
+GET /api/search/history
+```
+
+Response `200` (`[]` when there are none):
+
+```json
+[
+  { "query": "daft punk", "searchedAt": "2026-12-08T09:15:00Z" },
+  { "query": "abba", "searchedAt": "2026-12-07T18:02:41Z" }
+]
+```
+
+| Field | Notes |
+|---|---|
+| `query` | The text as last searched, trimmed, with inner runs of spaces made one. |
+| `searchedAt` | When it was last searched, RFC 3339 UTC. |
+
+### POST /api/search/history
+
+Remember a search. Send it when the user acts on a search (presses Enter, picks a suggestion, opens or plays a result), not on every keystroke. Searching the same text again, ignoring case and extra spaces, moves it to the top with the new spelling instead of adding a row. The oldest searches beyond 50 are dropped.
+
+Request:
+
+```http
+POST /api/search/history
+Content-Type: application/json
+```
+
+```json
+{ "query": "daft punk" }
+```
+
+Response `204`.
+
+| Status | Body | Cause |
+|---|---|---|
+| 400 | `{"error": "query must not be blank"}` | `query` is empty or only spaces. |
+| 400 | `{"error": "query must be at most 200 characters"}` | `query` is longer than 200 characters. |
+| 400 | `{"error": "<JSON parser message>"}` | Missing `query`, malformed JSON, or no `Content-Type: application/json`. |
+
+### DELETE /api/search/history/{query}
+
+Forget one search. `query` is URL-encoded and matched ignoring case and extra spaces.
+
+Request:
+
+```http
+DELETE /api/search/history/daft%20punk
+```
+
+Response `204`.
+
+| Status | Body | Cause |
+|---|---|---|
+| 404 | `{"error": "\"daft punk\" is not a recent search"}` | No recent search matches. |
+
+### DELETE /api/search/history
+
+Forget every search. Response `204`, also when the list was already empty.
+
 ### GET /api/albums/{id}
 
 Open an album from search. `id` is the CollectionSummary `id`.

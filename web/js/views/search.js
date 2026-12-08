@@ -1,11 +1,22 @@
 // Search (`#/search?q=…`): one query box; songs, artists, albums and playlists are fetched in parallel.
 // Laptop shows the three sections; on a phone chips switch which one is shown (CSS only).
+// With the box empty the page lists recent searches (shared by every device); a search is
+// remembered once it is used: Enter, a suggestion, a recent search, or a tap on a result.
 
-import { queuePlay, search, searchSuggestions } from '../api.js';
+import {
+  clearSearchHistory,
+  forgetSearch,
+  queuePlay,
+  rememberSearch,
+  search,
+  searchHistory,
+  searchSuggestions,
+} from '../api.js';
 import { artistTile } from './artist.js';
 import { icon } from '../icons.js';
-import { cover, emptyState, h, pillButton, songMenu, songRow, toast } from '../ui.js';
+import { cover, emptyState, h, iconButton, pillButton, songMenu, songRow, toast } from '../ui.js';
 import { searchErrorInfo } from '../search-error.js';
+import { addRecent, removeRecent, sameSearch, tidyQuery } from '../recent-searches.js';
 
 const KINDS = [
   ['songs', 'Songs'],
@@ -66,12 +77,18 @@ export function renderSearch(el, { query }) {
   let kind = lastKind;
   let seq = 0; // a newer search makes older answers stale
   let timer = 0;
-  let shown = null; // the query currently on screen
+  let shown = null; // the query currently on screen (null after a failure, so Enter retries)
+  let onScreen = ''; // the query whose results are on screen, kept after a failure
   let sugSeq = 0; // a newer suggestion fetch (or a close) makes older answers stale
   let sugTimer = 0;
   let sugAbort = null;
   let items = [];
   let active = -1; // the highlighted suggestion, -1 for none
+  let recent = []; // recent searches, newest first
+  let recentLoaded = false; // until the list answers, the empty page shows neither it nor the intro
+  let recentAbort = null;
+  let remembered = ''; // the last search saved from this page, so using several results saves it once
+  let saving = Promise.resolve(); // the last write; a reload of the list waits for it
 
   const input = h('input', {
     class: 'search-input',
@@ -115,7 +132,19 @@ export function renderSearch(el, { query }) {
   );
 
   const results = h('div', { class: 'search-results' }, Object.values(sections));
-  const page = h('div', { class: 'page page-search' }, combo, chips, results);
+  const recentList = h('ul', { class: 'recent-list', 'aria-label': 'Recent searches' });
+  const recentBox = h(
+    'section',
+    { class: 'recent-searches', hidden: true },
+    h(
+      'div',
+      { class: 'recent-head' },
+      h('h2', { class: 'section-label', text: 'Recent searches' }),
+      h('button', { type: 'button', class: 'recent-clear', text: 'Clear', onclick: () => clearRecent() }),
+    ),
+    recentList,
+  );
+  const page = h('div', { class: 'page page-search' }, combo, chips, results, recentBox);
   el.append(page);
 
   function setKind(k) {
@@ -134,14 +163,110 @@ export function renderSearch(el, { query }) {
   function run(q) {
     q = q.trim();
     if (q === shown) return;
-    shown = q;
+    shown = onScreen = q;
     const mine = ++seq;
     // Keep the address in step so a reload or Back lands on the same search (no re-render).
     history.replaceState(history.state, '', q ? '#/search?q=' + encodeURIComponent(q) : '#/search');
     results.hidden = !q;
-    intro.hidden = !!q;
-    if (!q) return;
+    showIdle();
+    if (!q) {
+      remembered = ''; // a new search of the same text counts again
+      return loadRecent();
+    }
     for (const [k] of KINDS) load(k, q, mine);
+  }
+
+  // The empty page: recent searches, or the intro when there are none.
+  function showIdle() {
+    const idle = !onScreen;
+    recentBox.hidden = !idle || !recent.length;
+    intro.hidden = !idle || !recentLoaded || recent.length > 0;
+  }
+
+  function loadRecent() {
+    if (recentAbort) recentAbort.abort();
+    const ctl = (recentAbort = new AbortController());
+    saving
+      .then(() => searchHistory(ctl.signal))
+      .then(
+        (list) => {
+          if (ctl.signal.aborted) return;
+          recent = list || [];
+          recentLoaded = true;
+          renderRecent();
+        },
+        () => {
+          if (ctl.signal.aborted) return;
+          recentLoaded = true;
+          showIdle();
+        },
+      );
+  }
+
+  function renderRecent() {
+    const focused = [...recentList.children].findIndex((li) => li.contains(document.activeElement));
+    recentList.replaceChildren(...recent.map(recentRow));
+    showIdle();
+    // Removing a row with the keyboard keeps focus in the list, on the row that took its place.
+    const next = recentList.children[Math.min(focused, recentList.children.length - 1)];
+    if (focused >= 0 && next) next.querySelector('.recent-remove').focus({ preventScroll: true });
+  }
+
+  function recentRow(r) {
+    return h(
+      'li',
+      { class: 'recent-row' },
+      h(
+        'button',
+        { type: 'button', class: 'recent-open', onclick: () => openRecent(r.query) },
+        icon('history', { size: 20 }),
+        h('span', { class: 'recent-text', text: r.query }),
+      ),
+      iconButton('close', `Remove “${r.query}” from recent searches`, () => forget(r.query), {
+        cls: 'recent-remove',
+        size: 20,
+      }),
+    );
+  }
+
+  function openRecent(q) {
+    input.value = q;
+    closeList();
+    clearTimeout(timer);
+    run(q);
+    remember(q);
+  }
+
+  function remember(q) {
+    q = tidyQuery(q);
+    if (!q || sameSearch(q, remembered)) return;
+    remembered = q;
+    recent = addRecent(recent, q, new Date().toISOString());
+    renderRecent();
+    saving = saving.then(() => rememberSearch(q)).catch(() => {}); // a lost entry is not worth a message
+  }
+
+  function forget(q) {
+    recent = removeRecent(recent, q);
+    if (sameSearch(q, remembered)) remembered = '';
+    renderRecent();
+    saving = saving
+      .then(() => forgetSearch(q))
+      .catch((err) => {
+        if (err.status === 404) return; // already gone, maybe from another device
+        toast(err.message);
+        loadRecent();
+      });
+  }
+
+  function clearRecent() {
+    recent = [];
+    remembered = '';
+    renderRecent();
+    saving = saving.then(clearSearchHistory).catch((err) => {
+      toast(err.message);
+      loadRecent();
+    });
   }
 
   // One section; Try again reloads only that one, unless a newer search has replaced the page.
@@ -187,6 +312,7 @@ export function renderSearch(el, { query }) {
     closeList();
     clearTimeout(timer);
     run(text);
+    remember(text);
     input.blur();
   }
 
@@ -270,9 +396,18 @@ export function renderSearch(el, { query }) {
       closeList();
       clearTimeout(timer);
       run(input.value);
+      remember(input.value);
       input.blur();
     }
   });
+  // Using a result (play, ⋯, ♥, open a tile) saves the search; capture, as row buttons stop the click.
+  results.addEventListener(
+    'click',
+    (e) => {
+      if (onScreen && e.target.closest('.song-row, .tile')) remember(onScreen);
+    },
+    true,
+  );
   list.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus (and the phone keyboard) in the input
   combo.addEventListener('focusout', (e) => {
     if (e.relatedTarget && !combo.contains(e.relatedTarget)) closeList(); // Tab out; a dismissed phone keyboard keeps the list
@@ -283,11 +418,14 @@ export function renderSearch(el, { query }) {
   document.addEventListener('pointerdown', onOutside);
 
   results.hidden = true;
-  if (query.q && query.q.trim()) run(query.q);
-  else if (window.matchMedia('(hover: hover)').matches) input.focus({ preventScroll: true });
+  intro.hidden = true;
+  const start = (query.q || '').trim();
+  run(start); // with no query: the recent searches
+  if (!start && window.matchMedia('(hover: hover)').matches) input.focus({ preventScroll: true });
   return () => {
     clearTimeout(timer);
     seq++;
+    if (recentAbort) recentAbort.abort();
     document.removeEventListener('pointerdown', onOutside);
     closeList();
   };
