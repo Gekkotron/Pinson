@@ -218,6 +218,16 @@ fn not_found(address: &str) -> io::Error {
     )
 }
 
+/// The address to probe for a typed target, and the AirPlay 1 port to fall
+/// back to when it is fixed: 5000 for a bare host, else the port as given.
+fn typed_target(address: &str) -> (String, Option<u16>) {
+    if address.contains(':') {
+        (address.to_string(), None)
+    } else {
+        (format!("{address}:{DEFAULT_AP2_PORT}"), Some(DEFAULT_PORT))
+    }
+}
+
 /// Which protocol a connect uses.
 #[derive(Clone, Copy, Debug)]
 enum Proto {
@@ -293,33 +303,20 @@ impl Shared {
             ));
         }
         // `host:port` as given; a bare host gets the default ports.
-        let (target, v1_target, port_given) = if self.address.contains(':') {
-            (self.address.clone(), self.address.clone(), true)
-        } else {
-            (
-                format!("{}:{DEFAULT_AP2_PORT}", self.address),
-                format!("{}:{DEFAULT_PORT}", self.address),
-                false,
-            )
-        };
+        let (target, v1_port) = typed_target(&self.address);
         let addr = lookup_host(target)
             .await
             .map_err(|_| not_found(&self.address))?
             .next()
             .ok_or_else(|| not_found(&self.address))?;
-        if self.probe_v2(addr).await {
-            return Ok((addr.ip(), Proto::V2, addr.port(), None));
+        // AirPlay 1 on the given port, or on 5000 for a bare host.
+        let v1_port = v1_port.unwrap_or(addr.port());
+        let v1 = (addr.ip(), Proto::V1 { encrypt: false }, v1_port, None);
+        // A speaker that turned Pinson away once stays on AirPlay 1: no probe.
+        if self.v1_only.load(Ordering::Relaxed) || !self.probe_v2(addr).await {
+            return Ok(v1);
         }
-        let v1 = if port_given {
-            addr
-        } else {
-            lookup_host(v1_target)
-                .await
-                .map_err(|_| not_found(&self.address))?
-                .next()
-                .ok_or_else(|| not_found(&self.address))?
-        };
-        Ok((v1.ip(), Proto::V1 { encrypt: false }, v1.port(), None))
+        Ok((addr.ip(), Proto::V2, addr.port(), Some(v1_port)))
     }
 
     /// Asks `GET /info` on a fresh connection whether the speaker can pair
@@ -1770,10 +1767,66 @@ mod tests {
         let fake = FakeAp2::start(Ap2Opts::default()).await;
         let (c, _) = connector_for(fake.addr().to_string(), Discovery::none(), cfg());
         let (ip, proto, port, v1) = c.shared.resolve().await.unwrap();
-        assert_eq!((ip, port, v1), (fake.addr().ip(), fake.addr().port(), None));
+        assert_eq!(
+            (ip, port, v1),
+            (
+                fake.addr().ip(),
+                fake.addr().port(),
+                Some(fake.addr().port())
+            )
+        );
         assert!(matches!(proto, Proto::V2));
         let _sink = connect(&c).await;
         assert!(fake.methods().contains(&"RECORD".to_string()));
+    }
+
+    #[tokio::test]
+    async fn typed_host_v2_carries_the_v1_port() {
+        // Bare host: probe 7000, fall back to 5000.
+        assert_eq!(
+            typed_target("kitchen.local"),
+            ("kitchen.local:7000".into(), Some(5000))
+        );
+        // host:port: the same port serves AirPlay 1.
+        assert_eq!(
+            typed_target("10.0.0.9:7100"),
+            ("10.0.0.9:7100".into(), None)
+        );
+        let fake = FakeAp2::start(Ap2Opts::default()).await;
+        let (c, _) = connector_for(fake.addr().to_string(), Discovery::none(), cfg());
+        let (_, proto, _, v1) = c.shared.resolve().await.unwrap();
+        assert!(matches!(proto, Proto::V2));
+        assert_eq!(v1, Some(fake.addr().port()));
+    }
+
+    #[tokio::test]
+    async fn typed_host_v2_refusal_falls_back_to_v1_same_port() {
+        // One port serving both protocols: pairing is refused, AirPlay 1 takes over.
+        let fake = FakeAp2::start(Ap2Opts {
+            pair_status: 470,
+            ..Ap2Opts::default()
+        })
+        .await;
+        let (c, _) = connector_for(fake.addr().to_string(), Discovery::none(), cfg());
+        // The fake answers ANNOUNCE & co. with 200 and no Transport, so AirPlay 1 fails
+        // later; what matters is that it was tried and remembered.
+        let _ = c.connect().await;
+        assert!(c.shared.v1_only.load(Ordering::Relaxed));
+        assert!(
+            fake.methods().contains(&"OPTIONS".to_string()),
+            "AirPlay 1 was tried"
+        );
+    }
+
+    #[tokio::test]
+    async fn typed_host_skips_probe_once_v1_only() {
+        let fake = FakeAp2::start(Ap2Opts::default()).await;
+        let (c, _) = connector_for(fake.addr().to_string(), Discovery::none(), cfg());
+        c.shared.v1_only.store(true, Ordering::Relaxed);
+        let (_, proto, port, _) = c.shared.resolve().await.unwrap();
+        assert!(matches!(proto, Proto::V1 { encrypt: false }));
+        assert_eq!(port, fake.addr().port());
+        assert!(fake.methods().is_empty(), "no GET /info probe");
     }
 
     #[tokio::test]
