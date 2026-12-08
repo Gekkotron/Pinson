@@ -36,6 +36,8 @@ pub(crate) struct Ap2Opts {
     pub info_features: u64,
     /// The `statusFlags` value `GET /info` reports.
     pub info_flags: u64,
+    /// Status for every `POST /feedback`.
+    pub feedback_status: u16,
 }
 
 impl Default for Ap2Opts {
@@ -48,6 +50,7 @@ impl Default for Ap2Opts {
             no_event_port: false,
             info_features: (1 << 9) | (1 << 48),
             info_flags: 0x4,
+            feedback_status: 200,
         }
     }
 }
@@ -254,6 +257,9 @@ async fn serve_control(
                 (200, bplist(d))
             }
             ("POST", "/pair-setup") if opts.pair_status != 200 => (opts.pair_status, Vec::new()),
+            ("POST", "/feedback") if opts.feedback_status != 200 => {
+                (opts.feedback_status, Vec::new())
+            }
             ("POST", "/pair-setup") => {
                 let items = tlv8::decode(&req.body).unwrap_or_default();
                 match tlv8::find(&items, tlv8::STATE) {

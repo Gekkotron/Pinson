@@ -727,6 +727,7 @@ async fn run_session(
     };
     let mut keepalive = interval_at(Instant::now() + period, period);
     keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut keepalive_on = true;
     loop {
         tokio::select! {
             cmd = rx.recv() => match cmd {
@@ -764,12 +765,21 @@ async fn run_session(
                     }
                 }
             },
-            _ = keepalive.tick() => {
+            _ = keepalive.tick(), if keepalive_on => {
                 let res = if v2 { rtsp.feedback().await } else { rtsp.options().await };
-                if let Err(e) = res {
-                    tracing::warn!("AirPlay {target}: keepalive failed: {e}");
-                    lost_to_other(&shared, &dead, &e);
-                    break;
+                match res {
+                    Ok(()) => {}
+                    // Some speakers don't know `/feedback`: stop sending it and
+                    // keep the session. 453 still means another sender took over.
+                    Err(RtspError::Status(code, _)) if v2 && code != 453 => {
+                        tracing::debug!("AirPlay {target}: /feedback answered {code}, not sending it again");
+                        keepalive_on = false;
+                    }
+                    Err(e) => {
+                        tracing::warn!("AirPlay {target}: keepalive failed: {e}");
+                        lost_to_other(&shared, &dead, &e);
+                        break;
+                    }
                 }
             }
             _ = rtsp.closed() => {
@@ -1677,6 +1687,47 @@ mod tests {
             "no OPTIONS on AirPlay 2"
         );
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ap2_feedback_unsupported_stops_keepalive_and_keeps_session() {
+        for status in [404, 501] {
+            let fake = FakeAp2::start(Ap2Opts {
+                feedback_status: status,
+                ..Ap2Opts::default()
+            })
+            .await;
+            let mut short = cfg();
+            short.feedback = Duration::from_millis(100);
+            let (c, seen) = ap2_connector(&fake, None, short);
+            let _sink = connect(&c).await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let posts = fake
+                .methods()
+                .iter()
+                .filter(|m| *m == "POST /feedback")
+                .count();
+            assert_eq!(posts, 1, "{status}: one try, then no more /feedback");
+            assert!(seen.lock().unwrap().is_empty(), "{status}: no pause");
+            assert!(!*c.closed().borrow(), "{status}: the session stays up");
+        }
+    }
+
+    #[tokio::test]
+    async fn ap2_feedback_busy_pauses() {
+        let fake = FakeAp2::start(Ap2Opts {
+            feedback_status: 453,
+            ..Ap2Opts::default()
+        })
+        .await;
+        let mut short = cfg();
+        short.feedback = Duration::from_millis(100);
+        let (c, seen) = ap2_connector(&fake, None, short);
+        let _sink = connect(&c).await;
+        wait_for("a pause", Duration::from_secs(3), || {
+            !seen.lock().unwrap().is_empty()
+        })
+        .await;
     }
 
     #[tokio::test]

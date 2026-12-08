@@ -80,7 +80,7 @@ To start on one, set `MUSIC_ENGINE=upnp` and `MUSIC_UPNP` to its friendly name, 
 
 AirPlay buffers about 2 s of audio in the speaker, so pause, skip and seek take about 2 s to be heard. `MUSIC_AIRPLAY_LATENCY_MS` sets that buffer (500 to 5000). The speaker sends timing requests to Pinson over UDP on random ports, so a host firewall must let them through. AirPlay speakers don't report their volume: Pinson sets it when it connects, starting at 50 %. When another device takes the speaker, Pinson pauses and doesn't take it back.
 
-To start on one, set `MUSIC_ENGINE=airplay` and `MUSIC_AIRPLAY` to its name, its id or `host[:port]` (port 5000 by default). The Speakers button gives the speaker one entry, `airplay`, with volume and mute.
+To start on one, set `MUSIC_ENGINE=airplay` and `MUSIC_AIRPLAY` to its name, its id or `host[:port]`. A bare host is tried on port 7000 (AirPlay 2), then 5000 (AirPlay 1). The Speakers button gives the speaker one entry, `airplay`, with volume and mute.
 
 **Stream URL.** While Stream URL is the current output, Pinson serves one endless MP3 (192 kbit/s, 48 kHz stereo) at `http://<pinson host>:8082/stream.mp3`. Open it in VLC or a browser; several listeners at once are fine. It plays silence while paused. The progress bar is approximate, because the player's buffer is unknown; tune `MUSIC_STREAM_LATENCY_MS` to match it. The picker shows the link with a Copy button. Choosing another output ends the stream.
 

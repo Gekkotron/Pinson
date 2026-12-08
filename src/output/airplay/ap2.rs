@@ -258,8 +258,12 @@ where
                 }
             }
         }
+        if len > 1 << 20 {
+            tracing::debug!("event channel request body is too long");
+            return;
+        }
         if len > 0 {
-            let mut body = vec![0u8; len.min(1 << 20)];
+            let mut body = vec![0u8; len];
             if reader.read_exact(&mut body).await.is_err() {
                 tracing::debug!("event channel closed inside a request body");
                 return;
@@ -539,5 +543,27 @@ mod tests {
         drop(w);
         drop(r);
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn events_close_on_an_oversized_body() {
+        let k = [5u8; 64];
+        let (a, b) = tokio::io::duplex(4096);
+        let task = tokio::spawn(serve_events_on(a, k));
+        let keys = event_keys(&k);
+        let (mut r, mut w) = tokio::io::split(b);
+        let mut sealer = Sealer::new(&keys.read);
+        w.write_all(
+            &sealer.seal(b"POST /x RTSP/1.0\r\nCSeq: 8\r\nContent-Length: 2000000\r\n\r\n"),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .expect("the channel closes")
+            .unwrap();
+        let mut buf = [0u8; 64];
+        assert_eq!(r.read(&mut buf).await.unwrap(), 0, "no reply");
+        drop(w);
     }
 }
