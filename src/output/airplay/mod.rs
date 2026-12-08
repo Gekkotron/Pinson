@@ -3,6 +3,7 @@
 pub mod packet;
 pub mod resample;
 pub mod rtsp;
+pub mod secure;
 pub mod sink;
 pub mod srp;
 pub mod tlv8;
