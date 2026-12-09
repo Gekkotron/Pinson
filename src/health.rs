@@ -1,5 +1,5 @@
 //! What the Health page shows: yt-dlp and tool versions, a playback check, and the
-//! recent problems.
+//! recent problems. Also whether YouTube playback is broken, as the last check found.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
+use tokio::sync::watch;
 
 use crate::errlog::{ErrorLog, LogEntry};
 use crate::history::History;
@@ -35,6 +36,16 @@ pub struct CheckResult {
     /// How long it took.
     pub ms: u64,
     pub at: String,
+}
+
+/// YouTube playback is broken: the last playback check failed. Cleared by a check that passes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Broken {
+    /// yt-dlp's error, from the first check that failed.
+    pub error: String,
+    /// When that check ran (RFC 3339).
+    pub since: String,
 }
 
 /// The current output, as the page shows it.
@@ -77,6 +88,8 @@ pub struct Report {
     output: Option<OutputSummary>,
     storage: Storage,
     check: Option<CheckResult>,
+    /// Set while YouTube playback is broken.
+    broken: Option<Broken>,
     problems: Vec<LogEntry>,
 }
 
@@ -89,6 +102,7 @@ struct Inner {
     started_at: DateTime<Utc>,
     started: Instant,
     last_check: Mutex<Option<CheckResult>>,
+    broken: watch::Sender<Option<Broken>>,
     tools: Mutex<HashMap<&'static str, (Instant, Option<String>)>>,
 }
 
@@ -117,6 +131,7 @@ impl Health {
                 started_at: Utc::now(),
                 started: Instant::now(),
                 last_check: Mutex::new(None),
+                broken: watch::Sender::new(None),
                 tools: Mutex::default(),
             }),
         }
@@ -151,6 +166,22 @@ impl Health {
         &self.inner.errors
     }
 
+    /// The last playback check, if one ran.
+    pub fn last_check(&self) -> Option<CheckResult> {
+        self.inner.last_check.lock().unwrap().clone()
+    }
+
+    /// Whether YouTube playback is broken, as the last check found.
+    pub fn broken(&self) -> Option<Broken> {
+        self.inner.broken.borrow().clone()
+    }
+
+    /// Changes of [`broken`](Self::broken): marked when a check finds playback broken, and
+    /// again when one passes.
+    pub fn subscribe_broken(&self) -> watch::Receiver<Option<Broken>> {
+        self.inner.broken.subscribe()
+    }
+
     /// Resolves one song (the newest play, else a fallback) without downloading it, and
     /// keeps the result.
     pub async fn check(&self, history: &History) -> CheckResult {
@@ -177,6 +208,20 @@ impl Health {
             at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         };
         *self.inner.last_check.lock().unwrap() = Some(result.clone());
+        self.inner.broken.send_if_modified(|broken| {
+            match (&result.error, broken.is_some()) {
+                (None, true) => *broken = None,
+                (Some(error), false) => {
+                    *broken = Some(Broken {
+                        error: error.clone(),
+                        since: result.at.clone(),
+                    });
+                }
+                // Still broken (keep the first error and time), or still fine.
+                _ => return false,
+            }
+            true
+        });
         result
     }
 
@@ -228,7 +273,96 @@ impl Health {
             output,
             storage,
             check: self.inner.last_check.lock().unwrap().clone(),
+            broken: self.broken(),
             problems: self.inner.errors.entries(),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use crate::ytdlp::YtDlpBin;
+
+    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-yt-dlp.sh");
+
+    /// A temp dir holding `yt-dlp`, a wrapper around the fake that fails every call.
+    fn broken_fake(name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pinson-health-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("yt-dlp");
+        std::fs::write(
+            &bin,
+            format!("#!/bin/sh\nFAKE_YT_DLP_BROKEN=1 exec {FIXTURE} \"$@\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    fn health_with(bin: &YtDlpBin) -> Health {
+        let source =
+            YtDlpFfmpegSource::new(bin.clone(), "ffmpeg".into(), None, None, None, None, None);
+        Health::for_tests_with(Some(Arc::new(source)))
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_marks_playback_broken_and_a_passing_one_clears_it() {
+        let broken = broken_fake("mark");
+        let bin = YtDlpBin::from(broken.clone());
+        let health = health_with(&bin);
+        let history = History::new(Db::in_memory());
+        let mut changes = health.subscribe_broken();
+        assert_eq!(health.broken(), None);
+
+        let result = health.check(&history).await;
+        assert!(!result.ok);
+        let b = health.broken().expect("broken after a failed check");
+        assert!(
+            b.error.contains("Signature extraction failed"),
+            "{}",
+            b.error
+        );
+        assert_eq!(b.since, result.at);
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
+
+        // A second failure keeps the first `since` and tells no one.
+        health.check(&history).await;
+        assert_eq!(health.broken().unwrap().since, b.since);
+        assert!(!changes.has_changed().unwrap());
+
+        bin.set(FIXTURE.into());
+        assert!(health.check(&history).await.ok);
+        assert_eq!(health.broken(), None);
+        assert!(changes.has_changed().unwrap());
+        let _ = std::fs::remove_dir_all(broken.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_report_shows_the_broken_state() {
+        let broken = broken_fake("report");
+        let health = health_with(&YtDlpBin::from(broken.clone()));
+        let history = History::new(Db::in_memory());
+        health.check(&history).await;
+        let storage = Storage {
+            enabled: false,
+            offline_bytes: 0,
+            offline_limit_bytes: None,
+            free_bytes: None,
+            min_free_bytes: 0,
+            low_disk: false,
+        };
+        let report = serde_json::to_value(health.report(None, storage).await).unwrap();
+        assert!(
+            report["broken"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("Signature")
+        );
+        let _ = std::fs::remove_dir_all(broken.parent().unwrap());
     }
 }

@@ -33,8 +33,10 @@ export const store = {
   output: null,
   /** True while the WebSocket is open. */
   connected: false,
+  /** `{error, since}` while YouTube playback is broken, else null (see the `youtube` message). */
+  youtubeBroken: null,
 
-  /** Subscribe to "state" | "favorites" | "playlists" | "offline" | "output" | "notice" | "connection" | "device". Returns an unsubscribe function. */
+  /** Subscribe to "state" | "favorites" | "playlists" | "offline" | "output" | "notice" | "connection" | "device" | "youtube". Returns an unsubscribe function. */
   on(event, fn) {
     if (!listeners.has(event)) listeners.set(event, new Set());
     listeners.get(event).add(fn);
@@ -125,6 +127,8 @@ function open() {
     if (buildHello) send(buildHello());
     backoff = 1000;
     firstAfterConnect = true;
+    // The server says so again right after the greeting if YouTube is still broken.
+    setYoutubeBroken(null);
     setConnected(true);
   };
   ws.onmessage = (ev) => {
@@ -146,6 +150,8 @@ function open() {
       emit('playlists', store.playlists);
     } else if (msg.type === 'output') {
       store.setOutput(msg);
+    } else if (msg.type === 'youtube') {
+      setYoutubeBroken(msg.broken || null);
     } else if (typeof msg.type === 'string' && msg.type.startsWith('device.')) {
       emit('device', msg);
     } else if (msg.type === 'songFailed' || msg.type === 'autoplayFailed' || msg.type === 'noOutput') emit('notice', msg);
@@ -157,6 +163,12 @@ function open() {
     backoff = Math.min(backoff * 2, 10000);
   };
   ws.onerror = () => ws.close();
+}
+
+function setYoutubeBroken(broken) {
+  if (!broken && !store.youtubeBroken) return;
+  store.youtubeBroken = broken;
+  emit('youtube', broken);
 }
 
 let announced = null; // last value sent to "connection" listeners (null: none yet)

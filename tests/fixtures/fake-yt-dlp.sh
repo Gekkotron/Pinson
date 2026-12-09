@@ -5,12 +5,17 @@
 #   v=endless  -> endless WAV audio (never ends)
 #   v=noclient -> fails when a player_client is given, plays with yt-dlp's default
 #   otherwise  -> the 2 s sine fixture
+# FAKE_YT_DLP_BROKEN set: every call fails, as when YouTube changed something.
 # --load-info-json FILE: plays as for a normal id; FILE containing "expired"
 #   fails like an expired stream URL (403).
 # --write-info-json with -o infojson:TEMPLATE: writes TEMPLATE's <id>.info.json
 #   (with "%(id)s" replaced), appends a line to <id>.runs next to it, then
 #   streams as usual; with --skip-download it exits instead (after 1 s for
 #   v=slow).
+if [ -n "$FAKE_YT_DLP_BROKEN" ]; then
+  echo "ERROR: [youtube] Signature extraction failed: Some formats may be missing" >&2
+  exit 1
+fi
 dir=$(dirname "$0")
 prev=
 infofile=

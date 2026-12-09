@@ -280,6 +280,7 @@ fn services_parts(
             history: history.clone(),
             enabled,
             hidden: hidden.clone(),
+            offline_first: None,
         },
         std::time::Duration::ZERO,
         pinson::autoplay::Repeat::Off,
@@ -4064,6 +4065,7 @@ fn services_with_device() -> (Services, DeviceHub) {
             history: history.clone(),
             enabled: false,
             hidden: Hidden::in_memory(),
+            offline_first: None,
         },
         std::time::Duration::ZERO,
         pinson::autoplay::Repeat::Off,
@@ -4928,6 +4930,70 @@ mod health_scripts {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("update never failed");
+    }
+
+    /// Three songs that fail to open (the fake yt-dlp in its broken mode) make the
+    /// watcher run the check; the broken state reaches WebSocket clients, and a passing
+    /// check clears it.
+    #[tokio::test]
+    async fn broken_youtube_reaches_websocket_clients() {
+        use pinson::source::PcmSource;
+        const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-yt-dlp.sh");
+        let dir = temp("broken-ws");
+        let broken = dir.join("yt-dlp");
+        script(
+            &broken,
+            &format!("FAKE_YT_DLP_BROKEN=1 exec {FIXTURE} \"$@\""),
+        );
+        let bin = pinson::ytdlp::YtDlpBin::from(broken);
+        let (outcomes_tx, outcomes) = mpsc::unbounded_channel();
+        let source = Arc::new(
+            pinson::source::YtDlpFfmpegSource::new(
+                bin.clone(),
+                "ffmpeg".into(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .with_outcomes(outcomes_tx),
+        );
+        let mut services = services();
+        services.health = pinson::health::Health::for_tests_with(Some(source.clone()));
+        pinson::playback_watch::spawn(
+            services.health.clone(),
+            services.history.clone(),
+            outcomes,
+            false,
+            pinson::playback_watch::Timing::default(),
+        );
+        let app = app_from(services);
+        let mut ws = ws_greeted(&app).await;
+
+        for id in ["one", "two", "three"] {
+            assert!(source.open(id, Duration::ZERO).await.is_err());
+        }
+        let msg = next_of_type(&mut ws, "youtube").await;
+        assert!(
+            msg["broken"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("Signature extraction failed"),
+            "{msg}"
+        );
+        assert!(msg["broken"]["since"].is_string());
+
+        // A tab that connects while it is broken hears it right after the greeting.
+        let mut late = ws_greeted(&app).await;
+        assert!(next_json(&mut late).await["broken"].is_object());
+
+        bin.set(FIXTURE.into());
+        let (_, body) = send(&app, "POST", "/api/health/check", None).await;
+        assert_eq!(body["ok"], true);
+        let msg = next_of_type(&mut ws, "youtube").await;
+        assert_eq!(msg, json!({"type": "youtube", "broken": null}));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

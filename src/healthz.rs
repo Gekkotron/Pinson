@@ -287,6 +287,7 @@ mod tests {
                 history: crate::history::History::new(db.clone()),
                 enabled: false,
                 hidden: crate::hidden::Hidden::in_memory(),
+                offline_first: None,
             },
             Duration::ZERO,
             crate::autoplay::Repeat::Off,

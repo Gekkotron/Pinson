@@ -10,6 +10,9 @@ use super::sources::Item;
 use crate::cover_color::CoverColor;
 use crate::player::{StateView, Status};
 
+/// The `problem` while YouTube playback is broken (see `Health::broken`).
+pub const YOUTUBE_BROKEN: &str = "youtube_broken";
+
 /// A position further than this from the prediction counts as a seek.
 const JUMP_THRESHOLD_S: f64 = 2.0;
 
@@ -30,6 +33,8 @@ pub struct MqttState {
     pub source_list: Vec<Item>,
     /// Favorites first, then the user's playlists.
     pub playlists: Vec<Item>,
+    /// Something the hub may announce, in every state: [`YOUTUBE_BROKEN`] or `None`.
+    pub problem: Option<&'static str>,
 }
 
 pub struct Input<'a> {
@@ -43,6 +48,7 @@ pub struct Input<'a> {
     pub source: Option<String>,
     pub source_list: Vec<Item>,
     pub playlists: Vec<Item>,
+    pub problem: Option<&'static str>,
 }
 
 /// The cover colour for the current song only: looked up by its artwork URL,
@@ -131,6 +137,7 @@ fn project(input: &Input<'_>) -> MqttState {
             source: input.source.clone(),
             source_list: input.source_list.clone(),
             playlists: input.playlists.clone(),
+            problem: input.problem,
         };
     };
     let at = input.wall
@@ -153,6 +160,7 @@ fn project(input: &Input<'_>) -> MqttState {
         source: input.source.clone(),
         source_list: input.source_list.clone(),
         playlists: input.playlists.clone(),
+        problem: input.problem,
     }
 }
 
@@ -167,6 +175,7 @@ fn differs_besides_position(a: &MqttState, b: &MqttState) -> bool {
         || a.source != b.source
         || a.source_list != b.source_list
         || a.playlists != b.playlists
+        || a.problem != b.problem
 }
 
 /// Whether the position is further than the threshold from where the last
@@ -246,6 +255,7 @@ mod tests {
             source: None,
             source_list: vec![],
             playlists: vec![],
+            problem: None,
         }
     }
 
@@ -263,7 +273,7 @@ mod tests {
         let s = Tracker::new().update(input(&v, t0), false).unwrap();
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
-            r#"{"state":"idle","title":null,"artist":null,"album":null,"image_url":null,"color":null,"duration_s":null,"position_s":null,"position_at":null,"source":null,"source_list":[],"playlists":[]}"#
+            r#"{"state":"idle","title":null,"artist":null,"album":null,"image_url":null,"color":null,"duration_s":null,"position_s":null,"position_at":null,"source":null,"source_list":[],"playlists":[],"problem":null}"#
         );
     }
 
@@ -499,5 +509,36 @@ mod tests {
         let mut t = Tracker::new();
         t.update(input(&playing(0), t0), false).unwrap();
         assert!(t.update(input(&playing(0), t0), true).is_some());
+    }
+
+    #[test]
+    fn broken_youtube_publishes_a_problem_in_every_state() {
+        let t0 = Instant::now();
+        let idle = view(None, Status::Stopped, 0, false);
+        let mut t = Tracker::new();
+        let s = t.update(input(&idle, t0), false).unwrap();
+        assert_eq!(
+            serde_json::to_value(&s).unwrap()["problem"],
+            serde_json::Value::Null
+        );
+
+        let mut i = input(&idle, t0);
+        i.problem = Some(YOUTUBE_BROKEN);
+        let s = t.update(i, false).expect("a new problem publishes");
+        assert_eq!(
+            serde_json::to_value(&s).unwrap()["problem"],
+            "youtube_broken"
+        );
+
+        let song = playing(0);
+        let mut i = input(&song, t0);
+        i.problem = Some(YOUTUBE_BROKEN);
+        assert_eq!(t.update(i, false).unwrap().problem, Some(YOUTUBE_BROKEN));
+
+        // Fixed: published again without it.
+        let s = t
+            .update(input(&playing(0), t0), false)
+            .expect("the fix publishes");
+        assert_eq!(s.problem, None);
     }
 }

@@ -30,10 +30,11 @@ use pinson::output::discovery::Discovery;
 use pinson::output::local::Gain;
 use pinson::output::renderer::SongStreams;
 use pinson::output::{DefaultOutputs, Outputs};
-use pinson::player::{Autoplay, spawn_player};
+use pinson::player::{Autoplay, OfflineFirst, spawn_player};
 use pinson::playlists::Playlists;
 use pinson::radio::{RADIO_TTL, Radio, RadioCache};
 use pinson::search::YtmSearcher;
+use pinson::setup::{self, Checks, Severity, SystemProbe};
 use pinson::source::{INFO_SWEEP_EVERY, YtDlpFfmpegSource, spawn_info_sweeper};
 use pinson::ytdlp::{PYPI_URL, YtDlp, YtDlpBin, managed_dir};
 
@@ -93,10 +94,18 @@ fn fresh_info_dir() -> Option<std::path::PathBuf> {
 }
 
 async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
+    tracing::info!("{}", cfg.summary());
+    // Before the database opens, so a bad setup stops here with one clear line.
+    let problems = setup::check(&Checks::from_config(&cfg), &SystemProbe).await;
+    for problem in problems.iter().filter(|p| p.severity == Severity::Warning) {
+        tracing::warn!("{}", problem.message);
+    }
+    if let Some(fatal) = problems.iter().find(|p| p.severity == Severity::Fatal) {
+        anyhow::bail!("{}", fatal.message);
+    }
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let db = Db::open(&cfg.db)?;
     let hidden = pinson::hidden::Hidden::open(db.clone())?;
-    tracing::info!("database: {}", cfg.db.display());
     let report = import_json_once(&db, &cfg.favorites_file, &cfg.playlists_file)?;
     if !report.already_done {
         if let Some(n) = report.favorites {
@@ -116,6 +125,7 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
     let offline_dir = cfg.offline_dir();
     let offline_index = OfflineIndex::open(&offline_dir, db.clone());
     let yt_dlp_bin = YtDlpBin::from(cfg.yt_dlp.clone());
+    let (outcomes_tx, outcomes) = mpsc::unbounded_channel();
     let source = Arc::new(
         YtDlpFfmpegSource::new(
             yt_dlp_bin.clone(),
@@ -129,7 +139,8 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
             }),
             fresh_info_dir(),
         )
-        .with_offline(offline_index.clone()),
+        .with_offline(offline_index.clone())
+        .with_outcomes(outcomes_tx),
     );
     if let Some(dir) = &source.info_dir {
         spawn_info_sweeper(dir.clone(), INFO_SWEEP_EVERY, std::time::SystemTime::now);
@@ -176,6 +187,19 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
     )?;
     offline.start();
     let radio: Arc<dyn Radio> = Arc::new(RadioCache::new(searcher.clone(), RADIO_TTL));
+    // While YouTube playback is broken, autoplay suggests favorites saved on the server.
+    let offline_first: OfflineFirst = {
+        let (health, favorites, offline) = (health.clone(), favorites.clone(), offline.clone());
+        Arc::new(move || {
+            health.broken().map(|_| {
+                favorites
+                    .list()
+                    .into_iter()
+                    .filter(|s| offline.has_local_copy(&s.video_id))
+                    .collect()
+            })
+        })
+    };
     let moods: Arc<dyn Moods> = Arc::new(MoodsCache::new(searcher.clone(), MOODS_TTL));
     let player = spawn_player(
         None,
@@ -186,6 +210,7 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
             history: History::new(db.clone()),
             enabled: autoplay_enabled(&db)?,
             hidden: hidden.clone(),
+            offline_first: Some(offline_first),
         },
         Duration::from_secs(crossfade_secs(&db)?.into()),
         repeat_mode(&db)?,
@@ -232,6 +257,24 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
     }
     let history = History::new(db.clone());
     history::spawn_recorder(history.clone(), player.plays());
+    if cfg.yt_dlp_auto_update {
+        tracing::info!("yt-dlp: updated automatically when YouTube playback breaks");
+    }
+    pinson::playback_watch::spawn(
+        health.clone(),
+        history.clone(),
+        outcomes,
+        cfg.yt_dlp_auto_update,
+        pinson::playback_watch::Timing::default(),
+    );
+    // Autoplay switches to (or back from) offline songs as soon as the state changes.
+    let mut youtube = health.subscribe_broken();
+    let suggestions = player.clone();
+    tokio::spawn(async move {
+        while youtube.changed().await.is_ok() {
+            let _ = suggestions.refresh_suggestions().await;
+        }
+    });
     let playlists = Playlists::open(db.clone())?;
     let follows = Follows::new(db.clone(), searcher.clone(), REFRESH_PAUSE);
     let refresher = spawn_refresher(follows.clone(), REFRESH_INTERVAL);
