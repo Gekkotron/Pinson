@@ -1,4 +1,6 @@
-// Pure helpers for the Health page (`#/health`): relative times, uptime, yt-dlp version compare.
+// Pure helpers for the Health page (`#/health`): relative times, uptime, yt-dlp version compare, disk use.
+
+import { formatBytes } from './offline-format.js';
 
 /** "just now" / "3 min ago" / "2 h ago" / "3 days ago" for an ISO time, against `now` (ms). */
 export function relativeTime(iso, now = Date.now()) {
@@ -43,4 +45,21 @@ export function isNewer(a, b) {
     if (x !== y) return x > y;
   }
   return false;
+}
+
+/**
+ * The Storage card's rows for `/api/health`'s `storage`: offline favorites used vs max, and free disk space.
+ * Each row is `{ label, value }`, plus `bad` and `note` when the disk is nearly full.
+ */
+export function storageRows(storage) {
+  if (!storage) return [];
+  const { enabled, offlineBytes = 0, offlineLimitBytes = null, freeBytes = null, minFreeBytes = 0, lowDisk = false } = storage;
+  let offline = 'Off';
+  if (enabled) offline = offlineLimitBytes ? `${formatBytes(offlineBytes)} of ${formatBytes(offlineLimitBytes)}` : `${formatBytes(offlineBytes)} (no limit)`;
+  const free = { label: 'Free disk space', value: freeBytes == null ? 'Unknown' : formatBytes(freeBytes) };
+  if (lowDisk) {
+    free.bad = true;
+    free.note = `Under ${formatBytes(minFreeBytes)}: offline downloads wait until space is freed.`;
+  }
+  return [{ label: 'Offline favorites', value: offline }, free];
 }

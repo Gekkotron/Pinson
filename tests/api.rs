@@ -4764,6 +4764,13 @@ async fn health_reports_the_documented_shape() {
     assert!(body["tools"][1]["version"].is_null());
     assert!(body["output"].is_null());
     assert!(body["check"].is_null());
+    let storage = &body["storage"];
+    assert_eq!(storage["enabled"], false);
+    assert_eq!(storage["offlineBytes"], 0);
+    assert!(storage["offlineLimitBytes"].is_null());
+    assert_eq!(storage["minFreeBytes"], 2u64 << 30);
+    assert!(storage["freeBytes"].is_u64() || storage["freeBytes"].is_null());
+    assert!(storage["lowDisk"].is_boolean());
     let problems = body["problems"].as_array().unwrap();
     assert_eq!(problems.len(), 1);
     assert_eq!(problems[0]["level"], "warn");

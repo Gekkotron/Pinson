@@ -1,7 +1,7 @@
 // Run with: node --test tests/web/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatUptime, isNewer, relativeTime } from '../../web/js/health-format.js';
+import { formatUptime, isNewer, relativeTime, storageRows } from '../../web/js/health-format.js';
 
 const now = Date.parse('2026-11-23T12:00:00Z');
 const ago = (secs) => new Date(now - secs * 1000).toISOString();
@@ -35,4 +35,29 @@ test('version compare matches the server rule', () => {
   assert.equal(isNewer('2026.11.2', null), false);
   assert.equal(isNewer('2026.11.2rc1', '2026.10.1'), false);
   assert.equal(isNewer('', '2026.10.1'), false);
+});
+
+const GB = 1024 ** 3;
+const MB = 1024 ** 2;
+
+test('storage rows: offline used vs max, and free disk space', () => {
+  const base = { enabled: true, offlineBytes: 640 * MB, offlineLimitBytes: 20 * GB, freeBytes: 120 * GB, minFreeBytes: 2 * GB, lowDisk: false };
+  assert.deepEqual(storageRows(base), [
+    { label: 'Offline favorites', value: '640 MB of 20 GB' },
+    { label: 'Free disk space', value: '120 GB' },
+  ]);
+  assert.equal(storageRows({ ...base, offlineLimitBytes: null })[0].value, '640 MB (no limit)');
+  assert.equal(storageRows({ ...base, enabled: false, offlineBytes: 0 })[0].value, 'Off');
+  assert.equal(storageRows({ ...base, freeBytes: null })[1].value, 'Unknown');
+});
+
+test('storage rows flag a nearly full disk', () => {
+  const low = storageRows({ enabled: true, offlineBytes: 0, offlineLimitBytes: null, freeBytes: 1.5 * GB, minFreeBytes: 2 * GB, lowDisk: true });
+  assert.deepEqual(low[1], {
+    label: 'Free disk space',
+    value: '1.5 GB',
+    bad: true,
+    note: 'Under 2 GB: offline downloads wait until space is freed.',
+  });
+  assert.deepEqual(storageRows(undefined), []);
 });

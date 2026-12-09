@@ -672,7 +672,7 @@ async fn health_get(State(app): State<Services>) -> Json<crate::health::Report> 
             name: c.info.name,
             kind: json!(c.info.kind).as_str().unwrap_or_default().to_owned(),
         });
-    Json(app.health.report(output).await)
+    Json(app.health.report(output, app.offline.storage()).await)
 }
 
 /// `POST /api/health/check`: resolves one song with yt-dlp and answers the result.

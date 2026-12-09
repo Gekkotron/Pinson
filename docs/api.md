@@ -605,7 +605,7 @@ Liveness probe for Docker and monitors. Spawns nothing: it takes the database lo
 
 ### GET /api/health
 
-Versions, the last playback check, the yt-dlp update state and the recent problems.
+Versions, the last playback check, the yt-dlp update state, disk use and the recent problems.
 
 ```json
 {
@@ -622,6 +622,14 @@ Versions, the last playback check, the yt-dlp update state and the recent proble
     { "name": "deno", "version": null }
   ],
   "output": { "name": "Nidoo", "kind": "nidoo" },
+  "storage": {
+    "enabled": true,
+    "offlineBytes": 671088640,
+    "offlineLimitBytes": 21474836480,
+    "freeBytes": 128849018880,
+    "minFreeBytes": 2147483648,
+    "lowDisk": false
+  },
   "check": null,
   "problems": [
     { "at": "2026-11-23T09:30:00Z", "level": "warn", "target": "pinson::player", "message": "...", "count": 2 }
@@ -632,6 +640,7 @@ Versions, the last playback check, the yt-dlp update state and the recent proble
 - `ytDlp.version` and `latest` are `null` when unknown (yt-dlp can't run, or PyPI can't be reached). `latest` comes from PyPI, cached for 6 hours. `managed` is true when Pinson runs its own updated copy instead of the configured `MUSIC_YT_DLP`.
 - `ytDlp.update` is one of `{"state":"idle"}`, `{"state":"running","startedAt"}`, `{"state":"done","version","at","switched"}` or `{"state":"failed","error","at","log":[...]}`. `log` holds the last 20 lines of the venv and pip output.
 - `tools` lists ffmpeg and deno; `version` is `null` when the tool isn't found. `output` is `null` when no output is chosen.
+- `storage` is the offline favorites' disk use: `enabled` is the "Keep on the server" switch, `offlineBytes` the saved files' size and `offlineLimitBytes` the cap (`MUSIC_OFFLINE_MAX_GB`, `null` for none). `freeBytes` is the free space on the disk holding the offline folder (`null` when unknown). Under `minFreeBytes` (2 GB), `lowDisk` is true and offline downloads are skipped with a warning in `problems` until space is freed.
 - `check` is the last result of `POST /api/health/check`, or `null` before the first one.
 - `problems` are the last 50 WARN and ERROR log events since start, newest first; consecutive repeats are collapsed into one entry with a `count`.
 

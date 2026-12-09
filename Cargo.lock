@@ -21,6 +21,7 @@ dependencies = [
  "id3",
  "if-addrs",
  "image",
+ "libc",
  "mdns-sd",
  "mime_guess",
  "rand 0.9.5",

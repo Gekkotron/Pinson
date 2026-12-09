@@ -34,7 +34,7 @@ use pinson::player::{Autoplay, spawn_player};
 use pinson::playlists::Playlists;
 use pinson::radio::{RADIO_TTL, Radio, RadioCache};
 use pinson::search::YtmSearcher;
-use pinson::source::YtDlpFfmpegSource;
+use pinson::source::{INFO_SWEEP_EVERY, YtDlpFfmpegSource, spawn_info_sweeper};
 use pinson::ytdlp::{PYPI_URL, YtDlp, YtDlpBin, managed_dir};
 
 fn main() -> anyhow::Result<()> {
@@ -75,8 +75,8 @@ fn main() -> anyhow::Result<()> {
         .block_on(run(cfg, errors))
 }
 
-/// An empty `<temp dir>/pinson-info` for saved song info; `None` if it can't
-/// be made (songs then open the slow way).
+/// An empty `<temp dir>/pinson-info` for saved song info (swept hourly while
+/// running); `None` if it can't be made (songs then open the slow way).
 fn fresh_info_dir() -> Option<std::path::PathBuf> {
     let dir = std::env::temp_dir().join("pinson-info");
     let made = match std::fs::remove_dir_all(&dir) {
@@ -131,6 +131,9 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
         )
         .with_offline(offline_index.clone()),
     );
+    if let Some(dir) = &source.info_dir {
+        spawn_info_sweeper(dir.clone(), INFO_SWEEP_EVERY, std::time::SystemTime::now);
+    }
     let ytdlp = YtDlp::new(
         yt_dlp_bin,
         cfg.yt_dlp.clone(),

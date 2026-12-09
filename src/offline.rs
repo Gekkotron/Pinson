@@ -35,6 +35,47 @@ const RETRY_AFTER: Duration = Duration::from_secs(6 * 3600);
 const DEBOUNCE: Duration = Duration::from_secs(30);
 /// How often a sync runs on its own, to retry failed songs.
 const RESYNC_EVERY: Duration = Duration::from_secs(6 * 3600);
+/// Downloads wait while the disk has less free space than this, so a full
+/// disk never breaks the database's writes.
+pub const MIN_FREE_BYTES: u64 = 2 << 30;
+
+/// Free bytes on the disk holding a path; `None` when unknown.
+pub type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+
+/// Free bytes for an unprivileged user on the disk holding `path`, measured
+/// at its nearest existing folder (the offline folder may not be made yet).
+#[cfg(unix)]
+pub fn disk_free_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let existing = path
+        .ancestors()
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+        })
+        .find(|p| p.exists())?;
+    let c_path = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `c_path` is a valid NUL-terminated string and `stat` is a
+    // writable `statvfs` that the call fills in when it returns 0.
+    if unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: statvfs returned 0, so it initialised `stat`.
+    let stat = unsafe { stat.assume_init() };
+    #[allow(clippy::useless_conversion)] // the field types differ by platform
+    let (blocks, size) = (u64::from(stat.f_bavail), u64::from(stat.f_frsize));
+    Some(blocks.saturating_mul(size))
+}
+
+/// Free space is not measured off Unix: downloads are never held back.
+#[cfg(not(unix))]
+pub fn disk_free_bytes(_path: &Path) -> Option<u64> {
+    None
+}
 
 /// Off unless the stored value is "on".
 pub fn offline_enabled(db: &Db) -> anyhow::Result<bool> {
@@ -305,6 +346,24 @@ pub struct OfflineStatus {
     pub failed: usize,
 }
 
+/// The disk use the Health page shows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Storage {
+    /// Whether favorites are kept on the server.
+    pub enabled: bool,
+    /// Size of the saved favorites.
+    pub offline_bytes: u64,
+    /// The storage cap (`MUSIC_OFFLINE_MAX_GB`); `null` when there is none.
+    pub offline_limit_bytes: Option<u64>,
+    /// Free space on the disk holding the offline folder; `null` when unknown.
+    pub free_bytes: Option<u64>,
+    /// Below this much free space, downloads wait.
+    pub min_free_bytes: u64,
+    /// Free space is under `min_free_bytes`.
+    pub low_disk: bool,
+}
+
 struct Timing {
     pause: Duration,
     retry_after: Duration,
@@ -325,6 +384,7 @@ struct Inner {
     favorites: Favorites,
     max_bytes: Option<u64>,
     downloader: Arc<dyn Downloader>,
+    free_space: FreeSpace,
     enabled: watch::Sender<bool>,
     changes: AsyncMutex<()>,
     state: Mutex<State>,
@@ -372,6 +432,7 @@ impl Offline {
             favorites,
             max_bytes,
             downloader,
+            Arc::new(disk_free_bytes),
             enabled,
             Timing {
                 pause: PAUSE_BETWEEN,
@@ -397,6 +458,7 @@ impl Offline {
         favorites: Favorites,
         max_bytes: Option<u64>,
         downloader: Arc<dyn Downloader>,
+        free_space: FreeSpace,
         enabled: bool,
         timing: Timing,
     ) -> Self {
@@ -408,6 +470,7 @@ impl Offline {
                 favorites,
                 max_bytes,
                 downloader,
+                free_space,
                 enabled: watch::channel(enabled).0,
                 changes: AsyncMutex::new(()),
                 state: Mutex::default(),
@@ -509,8 +572,27 @@ impl Offline {
         }
     }
 
+    /// Saved size, cap and the disk's free space.
+    pub fn storage(&self) -> Storage {
+        let free_bytes = self.free_bytes();
+        Storage {
+            enabled: self.enabled(),
+            offline_bytes: self.inner.index.bytes(),
+            offline_limit_bytes: self.inner.max_bytes,
+            free_bytes,
+            min_free_bytes: MIN_FREE_BYTES,
+            low_disk: free_bytes.is_some_and(|free| free < MIN_FREE_BYTES),
+        }
+    }
+
+    fn free_bytes(&self) -> Option<u64> {
+        (self.inner.free_space)(&self.inner.dir)
+    }
+
     /// Removes obsolete copies, then downloads or converts favorites newest
     /// first. At the storage cap, only replacements can still be attempted.
+    /// With under [`MIN_FREE_BYTES`] free on the disk, the round stops with a
+    /// warning; the next sync tries again.
     async fn sync(&self) {
         let favorites = self.inner.favorites.list();
         {
@@ -534,6 +616,17 @@ impl Offline {
             }
             if self.in_backoff(&self.state(), &song.video_id) {
                 continue;
+            }
+            if let Some(free) = self.free_bytes()
+                && free < MIN_FREE_BYTES
+            {
+                tracing::warn!(
+                    "offline: only {} MB free on the disk of {}, under the {} GB downloads need; skipping them until space is freed",
+                    free >> 20,
+                    self.inner.dir.display(),
+                    MIN_FREE_BYTES >> 30,
+                );
+                break;
             }
             self.download_one(song, saved.map(|file| file.path)).await;
             tokio::time::sleep(self.inner.timing.pause).await;
@@ -739,6 +832,18 @@ mod tests {
         downloader: Arc<dyn Downloader>,
         retry_after: Duration,
     ) -> Offline {
+        service_with_free(dir, favorites, max_bytes, downloader, retry_after, None)
+    }
+
+    /// A service whose disk probe always reports `free` bytes (`None`: unknown).
+    fn service_with_free(
+        dir: &TempDir,
+        favorites: &Favorites,
+        max_bytes: Option<u64>,
+        downloader: Arc<dyn Downloader>,
+        retry_after: Duration,
+        free: Option<u64>,
+    ) -> Offline {
         Offline::build(
             dir.0.clone(),
             OfflineIndex::scan(&dir.0),
@@ -746,6 +851,7 @@ mod tests {
             favorites.clone(),
             max_bytes,
             downloader,
+            Arc::new(move |_: &Path| free),
             true,
             Timing {
                 pause: Duration::ZERO,
@@ -909,6 +1015,7 @@ mod tests {
             favorites,
             Some(2 * fixture.len() as u64),
             Arc::new(downloader),
+            Arc::new(|_: &Path| None),
             true,
             Timing {
                 pause: Duration::ZERO,
@@ -1026,6 +1133,95 @@ mod tests {
         assert!(status.full);
         assert_eq!((status.saved, status.total), (2, 3));
         assert_eq!(status.limit_bytes, Some(20));
+    }
+
+    #[tokio::test]
+    async fn a_nearly_full_disk_skips_downloads_with_a_health_warning() {
+        use tracing_subscriber::layer::SubscriberExt;
+        let errors = crate::errlog::ErrorLog::default();
+        let _log =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(errors.clone()));
+        let dir = TempDir::new();
+        let favorites = favorites_of(&["a", "b"]);
+        let downloader = FakeDownloader::new(10, &[]);
+        let offline = service_with_free(
+            &dir,
+            &favorites,
+            None,
+            downloader.clone(),
+            RETRY_AFTER,
+            Some(MIN_FREE_BYTES - 1),
+        );
+        offline.sync().await;
+        assert!(downloader.calls().is_empty());
+        assert_eq!(offline.status().saved, 0);
+        let problems = errors.entries();
+        assert_eq!(problems.len(), 1, "one warning per sync, not per song");
+        assert_eq!(problems[0].level, "warn");
+        assert!(
+            problems[0].message.contains("free"),
+            "{}",
+            problems[0].message
+        );
+        assert_eq!(offline.status().failed, 0, "not a failed download");
+        assert!(offline.storage().low_disk);
+    }
+
+    #[tokio::test]
+    async fn enough_or_unknown_free_space_downloads() {
+        for free in [Some(MIN_FREE_BYTES), None] {
+            let dir = TempDir::new();
+            let favorites = favorites_of(&["a"]);
+            let downloader = FakeDownloader::new(10, &[]);
+            let offline = service_with_free(
+                &dir,
+                &favorites,
+                None,
+                downloader.clone(),
+                RETRY_AFTER,
+                free,
+            );
+            offline.sync().await;
+            assert_eq!(downloader.calls(), ["a"], "free = {free:?}");
+            assert!(!offline.storage().low_disk);
+        }
+    }
+
+    #[tokio::test]
+    async fn storage_reports_used_max_and_free_space() {
+        let dir = TempDir::new();
+        let favorites = favorites_of(&["a", "b"]);
+        let offline = service_with_free(
+            &dir,
+            &favorites,
+            Some(100),
+            FakeDownloader::new(10, &[]),
+            RETRY_AFTER,
+            Some(5 << 30),
+        );
+        offline.sync().await;
+        assert_eq!(
+            offline.storage(),
+            Storage {
+                enabled: true,
+                offline_bytes: 20,
+                offline_limit_bytes: Some(100),
+                free_bytes: Some(5 << 30),
+                min_free_bytes: MIN_FREE_BYTES,
+                low_disk: false,
+            }
+        );
+    }
+
+    #[test]
+    fn the_real_probe_reads_the_nearest_existing_folder() {
+        let dir = TempDir::new();
+        let missing = dir.0.join("not/yet/made");
+        let free = disk_free_bytes(&missing);
+        if cfg!(unix) {
+            assert!(free.is_some_and(|b| b > 0), "{free:?}");
+            assert!(disk_free_bytes(Path::new("relative-offline")).is_some());
+        }
     }
 
     #[tokio::test]

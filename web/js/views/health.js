@@ -1,9 +1,9 @@
-// Health (`#/health`): playback check, yt-dlp version + update, server facts, recent problems, backup.
+// Health (`#/health`): playback check, yt-dlp version + update, server facts, disk use, recent problems, backup.
 // The server does the checking and updating; this page paints GET /api/health and polls while an update runs.
 
 import { BACKUP_URL, health, healthCheck, restoreBackup, updateYtDlp } from '../api.js';
 import { restoreSummary } from '../backup-format.js';
-import { formatUptime, isNewer, relativeTime } from '../health-format.js';
+import { formatUptime, isNewer, relativeTime, storageRows } from '../health-format.js';
 import { icon } from '../icons.js';
 import { connectInfo } from '../mcp-connect.js';
 import { h, toast } from '../ui.js';
@@ -180,6 +180,15 @@ export function renderHealth(el) {
     );
   }
 
+  function storageCard() {
+    return card(
+      'Storage',
+      ...storageRows(data.storage).map((r) =>
+        row(r.label, h('span', { class: r.bad ? 'health-bad' : '', text: r.value }), r.note && h('div', { class: 'health-muted', text: r.note })),
+      ),
+    );
+  }
+
   function problemsCard() {
     const list = data.problems || [];
     if (!list.length) return card('Recent problems', h('div', { class: 'health-muted', text: 'No problems since Pinson started.' }));
@@ -211,7 +220,7 @@ export function renderHealth(el) {
   const backup = backupCard(); // keeps its own state across repaints
 
   function paint() {
-    body.replaceChildren(checkCard(), ytDlpCard(), serverCard(), problemsCard(), connect, backup);
+    body.replaceChildren(checkCard(), ytDlpCard(), serverCard(), storageCard(), problemsCard(), connect, backup);
   }
 
   function schedule() {

@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::errlog::{ErrorLog, LogEntry};
 use crate::history::History;
+use crate::offline::Storage;
 use crate::source::YtDlpFfmpegSource;
 use crate::ytdlp::{UpdateState, YtDlp, tool_version};
 
@@ -74,6 +75,7 @@ pub struct Report {
     yt_dlp: YtDlpView,
     tools: Vec<ToolView>,
     output: Option<OutputSummary>,
+    storage: Storage,
     check: Option<CheckResult>,
     problems: Vec<LogEntry>,
 }
@@ -198,8 +200,9 @@ impl Health {
         ToolView { name, version }
     }
 
-    /// Everything the page shows; `output` is the current output, if any.
-    pub async fn report(&self, output: Option<OutputSummary>) -> Report {
+    /// Everything the page shows; `output` is the current output, if any,
+    /// and `storage` the offline favorites' disk use.
+    pub async fn report(&self, output: Option<OutputSummary>, storage: Storage) -> Report {
         let (info, ffmpeg, deno) = tokio::join!(
             self.inner.ytdlp.info(),
             self.tool("ffmpeg", &self.inner.ffmpeg, "-version"),
@@ -223,6 +226,7 @@ impl Health {
             },
             tools: vec![ffmpeg, deno],
             output,
+            storage,
             check: self.inner.last_check.lock().unwrap().clone(),
             problems: self.inner.errors.entries(),
         }
