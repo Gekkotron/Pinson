@@ -98,6 +98,20 @@ pub fn pick_suggestions(
         .collect()
 }
 
+/// The songs to suggest from while YouTube playback is broken: the radio's songs found in
+/// `local` (songs with an offline copy) first, in radio order, then the rest of `local`.
+pub fn prefer_offline(radio: &[Song], local: Vec<Song>) -> Vec<Song> {
+    let local_ids: HashSet<&str> = local.iter().map(|s| s.video_id.as_str()).collect();
+    let first: Vec<Song> = radio
+        .iter()
+        .filter(|s| local_ids.contains(s.video_id.as_str()))
+        .cloned()
+        .collect();
+    let taken: HashSet<String> = first.iter().map(|s| s.video_id.clone()).collect();
+    let rest = local.into_iter().filter(|s| !taken.contains(&s.video_id));
+    first.into_iter().chain(rest).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +238,17 @@ mod tests {
             artists: ["a"].map(String::from).into(),
         };
         assert!(pick_suggestions(&radio, &HashSet::new(), &hidden).is_empty());
+    }
+
+    #[test]
+    fn broken_youtube_prefers_offline_songs_radio_ones_first() {
+        let radio = ["r1", "x", "r2", "y"].map(song);
+        let local = vec![song("f1"), song("r2"), song("f2"), song("r1")];
+        assert_eq!(
+            ids(&prefer_offline(&radio, local)),
+            ["r1", "r2", "f1", "f2"]
+        );
+        assert_eq!(ids(&prefer_offline(&radio, Vec::new())), Vec::<&str>::new());
+        assert_eq!(ids(&prefer_offline(&[], vec![song("f1")])), ["f1"]);
     }
 }

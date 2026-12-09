@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::autoplay::{RECENT_FILTER, Repeat, pick_suggestions};
+use crate::autoplay::{RECENT_FILTER, Repeat, pick_suggestions, prefer_offline};
 use crate::crossfade::{self, Chain, ChainEvent, ChainHandle, Withdrawn};
 use crate::engine::null::NullEngine;
 use crate::engine::{AudioEngine, EngineEvent};
@@ -72,7 +72,13 @@ pub struct Autoplay {
     pub enabled: bool,
     /// Songs and artists left out of suggestions.
     pub hidden: Hidden,
+    /// While YouTube playback is broken, the songs with an offline copy (favorites) to
+    /// suggest instead; `None` from it, or no hook, suggests from the radio as usual.
+    pub offline_first: Option<OfflineFirst>,
 }
+
+/// See [`Autoplay::offline_first`].
+pub type OfflineFirst = Arc<dyn Fn() -> Option<Vec<Song>> + Send + Sync>;
 
 /// What a client asks the sleep timer to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -339,7 +345,9 @@ impl PlayerHandle {
     pub async fn set_autoplay(&self, on: bool) -> anyhow::Result<()> {
         self.ask(|tx| Command::SetAutoplay(on, tx)).await
     }
-    /// Re-reads what is hidden and updates the suggestions to match.
+    /// Re-reads what is hidden, and whether YouTube playback is broken, and updates the
+    /// suggestions to match. If a run of failed songs just stopped playback and YouTube
+    /// is now known to be broken, the first offline suggestion starts.
     pub async fn refresh_suggestions(&self) -> anyhow::Result<()> {
         self.ask(Command::RefreshSuggestions).await
     }
@@ -408,6 +416,10 @@ pub const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
 
 /// After this many songs in a row fail to open, autoplay stops handing over.
 pub const MAX_AUTOPLAY_FAILURES: u32 = 3;
+/// How long after a run of failed songs stopped playback the player still starts an
+/// offline song when YouTube turns out to be broken. The check that finds it out only
+/// starts on the last of those failures.
+pub const OFFLINE_RESUME_WINDOW: Duration = Duration::from_secs(120);
 
 /// A source being opened in the background. Dropping it cancels the open
 /// (or drops the reader, killing its processes).
@@ -619,6 +631,7 @@ struct Actor {
     radio: Arc<dyn Radio>,
     history: History,
     hidden: Hidden,
+    offline_first: Option<OfflineFirst>,
     /// The queue entry the suggestions are (being) fetched for.
     seed: Option<EntryId>,
     /// The last radio fetched and the recent history it was filtered with.
@@ -636,6 +649,9 @@ struct Actor {
     played_recently: VecDeque<String>,
     /// Songs in a row that failed to open; reset by a successful open.
     failures: u32,
+    /// When a run of failed songs last left nothing playing with autoplay on; cleared
+    /// once a song opens. See [`OFFLINE_RESUME_WINDOW`].
+    gave_up: Option<Instant>,
     sleep: Option<Sleep>,
     /// When a timed sleep pauses the player.
     sleep_at: Option<Instant>,
@@ -831,6 +847,7 @@ impl Actor {
                 let _ = reply.send(());
             }
             Command::RefreshSuggestions(reply) => {
+                self.resume_offline(now);
                 self.update_prefetch(now);
                 self.publish(now);
                 let _ = reply.send(());
@@ -1090,7 +1107,57 @@ impl Actor {
                 .iter()
                 .map(|e| e.song.video_id.clone()),
         );
-        pick_suggestions(&self.radio_songs, &exclude, &self.hidden.snapshot())
+        let hidden = self.hidden.snapshot();
+        match self.offline_songs() {
+            Some(local) => {
+                pick_suggestions(&prefer_offline(&self.radio_songs, local), &exclude, &hidden)
+            }
+            None => pick_suggestions(&self.radio_songs, &exclude, &hidden),
+        }
+    }
+
+    /// The songs with an offline copy while YouTube playback is broken, else `None`.
+    fn offline_songs(&self) -> Option<Vec<Song>> {
+        self.offline_first.as_ref().and_then(|local| local())
+    }
+
+    /// Whether autoplay may queue a suggestion: not after a run of failed songs, so
+    /// unplayable suggestions can't spin. While YouTube is broken the run says nothing
+    /// about the offline songs, unless the song that just failed is one of them.
+    fn may_suggest(&self) -> bool {
+        if self.failures < MAX_AUTOPLAY_FAILURES {
+            return true;
+        }
+        let Some(local) = self.offline_songs() else {
+            return false;
+        };
+        self.queue
+            .current()
+            .is_some_and(|e| !local.iter().any(|s| s.video_id == e.song.video_id))
+    }
+
+    /// A run of failed songs just stopped playback and YouTube is now known to be
+    /// broken: starts the first offline suggestion.
+    fn resume_offline(&mut self, now: Instant) {
+        let just_gave_up = self
+            .gave_up
+            .is_some_and(|at| now.saturating_duration_since(at) <= OFFLINE_RESUME_WINDOW);
+        if !just_gave_up
+            || !self.autoplay_on
+            || self.queue.current().is_some()
+            || !self.queue.upcoming().is_empty()
+            || self.offline_songs().is_none()
+        {
+            return;
+        }
+        let Some(song) = self.suggestions().into_iter().next() else {
+            return;
+        };
+        tracing::info!(title = %song.title, "YouTube is broken: playing an offline song");
+        self.gave_up = None;
+        // Nothing is current, so the queue makes the song current.
+        self.queue.add_suggestion(song);
+        self.start_current(now);
     }
 
     /// Something is current and, if the caller named an entry, it's that one.
@@ -1406,6 +1473,7 @@ impl Actor {
             return self.fail_current(format!("{e:#}"), now);
         }
         self.failures = 0;
+        self.gave_up = None;
         self.started = true;
         self.engine_busy = true;
         self.clock = Clock {
@@ -1511,6 +1579,9 @@ impl Actor {
             });
         }
         self.advance(true);
+        if self.autoplay_on && self.queue.current().is_none() {
+            self.gave_up = Some(now);
+        }
         self.start_current(now);
     }
 
@@ -1522,8 +1593,8 @@ impl Actor {
         // Keep the chain: the handover advances while the chain goes on.
         let _ = self.take_back_offer();
         if self.autoplay_on
-            && self.failures < MAX_AUTOPLAY_FAILURES
             && self.queue.upcoming().is_empty()
+            && self.may_suggest()
             && let Some(song) = self.suggestions().into_iter().next()
         {
             let video_id = song.video_id.clone();
@@ -1785,6 +1856,7 @@ fn spawn_player_inner(
         radio: autoplay.radio,
         history: autoplay.history,
         hidden: autoplay.hidden,
+        offline_first: autoplay.offline_first,
         seed: None,
         radio_songs: Vec::new(),
         recent: HashSet::new(),
@@ -1794,6 +1866,7 @@ fn spawn_player_inner(
         failed_during: None,
         played_recently: VecDeque::new(),
         failures: 0,
+        gave_up: None,
         sleep: None,
         sleep_at: None,
         fade: FadeControl::default(),
@@ -1836,6 +1909,16 @@ mod tests {
     }
 
     fn rig_engine(engine: FakeEngine, source: FakeSource, radio: FakeRadio, enabled: bool) -> Rig {
+        rig_offline_first(engine, source, radio, enabled, None)
+    }
+
+    fn rig_offline_first(
+        engine: FakeEngine,
+        source: FakeSource,
+        radio: FakeRadio,
+        enabled: bool,
+        offline_first: Option<OfflineFirst>,
+    ) -> Rig {
         let (tx, rx) = mpsc::unbounded_channel();
         let history = History::new(Db::in_memory());
         let player = spawn_player(
@@ -1847,6 +1930,7 @@ mod tests {
                 history: history.clone(),
                 enabled,
                 hidden: crate::hidden::Hidden::in_memory(),
+                offline_first,
             },
             std::time::Duration::ZERO,
             crate::autoplay::Repeat::Off,
@@ -1974,6 +2058,7 @@ mod tests {
                 history: history.clone(),
                 enabled: false,
                 hidden: crate::hidden::Hidden::in_memory(),
+                offline_first: None,
             },
             std::time::Duration::ZERO,
             crate::autoplay::Repeat::Off,
@@ -3089,6 +3174,38 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn broken_youtube_suggests_offline_songs() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let radio = FakeRadio::default();
+        radio.set("A", ["A", "x", "saved1", "y"].map(radio_song).into());
+        let broken = Arc::new(AtomicBool::new(false));
+        let flag = broken.clone();
+        let hook: OfflineFirst = Arc::new(move || {
+            flag.load(Ordering::SeqCst)
+                .then(|| ["saved2", "A", "saved1"].map(radio_song).into())
+        });
+        let r = rig_offline_first(
+            FakeEngine::new(Duration::ZERO),
+            FakeSource::default(),
+            radio,
+            true,
+            Some(hook),
+        );
+        r.player.play_next(song("A", Some(200))).await.unwrap();
+        quiesce().await;
+        assert_eq!(suggested(&r), ["x", "saved1", "y"]);
+
+        broken.store(true, Ordering::SeqCst);
+        r.player.refresh_suggestions().await.unwrap();
+        // The radio's offline song first, then the other offline ones; never the seed.
+        assert_eq!(suggested(&r), ["saved1", "saved2"]);
+
+        broken.store(false, Ordering::SeqCst);
+        r.player.refresh_suggestions().await.unwrap();
+        assert_eq!(suggested(&r), ["x", "saved1", "y"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn suggestions_skip_queue_and_history() {
         let radio = FakeRadio::default();
         radio.set("B", ["B", "A", "h", "k"].map(radio_song).into());
@@ -3389,6 +3506,131 @@ mod tests {
         wait_call(&r.engine, "play:x").await;
         quiesce().await;
         assert_eq!(suggested(&r), ["w"]);
+    }
+
+    /// A hook that returns `saved` as the offline songs while `broken` is set.
+    fn offline_hook(saved: &[&str]) -> (Arc<std::sync::atomic::AtomicBool>, OfflineFirst) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let broken = Arc::new(AtomicBool::new(false));
+        let flag = broken.clone();
+        let saved: Vec<Song> = saved.iter().map(|id| radio_song(id)).collect();
+        let hook: OfflineFirst =
+            Arc::new(move || flag.load(Ordering::SeqCst).then(|| saved.clone()));
+        (broken, hook)
+    }
+
+    /// Opens this slow let each failed song's radio load before the next song fails.
+    const RADIO_FIRST: Duration = Duration::from_secs(2);
+
+    /// Autoplay over a radio whose songs X, Y, Z… all fail to open, with offline songs.
+    fn rig_failing_radio(queue_fails: &[&str], delay: Duration, hook: OfflineFirst) -> Rig {
+        let mut source = FakeSource {
+            delay,
+            ..FakeSource::default()
+        };
+        for id in ["X", "Y", "Z", "W"].iter().chain(queue_fails) {
+            source.failing.insert((*id).into());
+        }
+        let radio = FakeRadio::default();
+        radio.set("A", ["A", "X"].map(radio_song).into());
+        radio.set("X", ["X", "Y"].map(radio_song).into());
+        radio.set("Y", ["Y", "Z"].map(radio_song).into());
+        radio.set("Z", ["Z", "W"].map(radio_song).into());
+        rig_offline_first(
+            FakeEngine::new(Duration::ZERO),
+            source,
+            radio,
+            true,
+            Some(hook),
+        )
+    }
+
+    async fn wait_stopped(r: &Rig) {
+        for _ in 0..2000 {
+            quiesce().await;
+            if view(r).status == Status::Stopped {
+                return;
+            }
+        }
+        panic!("never stopped; opens: {:?}", r.source.opens());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn offline_songs_start_when_youtube_turns_out_broken_after_the_stop() {
+        use std::sync::atomic::Ordering;
+        let (broken, hook) = offline_hook(&["saved1", "saved2"]);
+        let r = rig_failing_radio(&[], RADIO_FIRST, hook);
+        r.player.play_next(song("A", Some(200))).await.unwrap();
+        wait_call(&r.engine, "play:A").await;
+        quiesce().await;
+        end_track(&r).await;
+        wait_stopped(&r).await;
+        assert_eq!(r.source.opens(), ["A", "X", "Y", "Z"]);
+
+        // The check the third failure started ends a few seconds later.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        broken.store(true, Ordering::SeqCst);
+        r.player.refresh_suggestions().await.unwrap();
+        wait_call(&r.engine, "play:saved1").await;
+        assert_eq!(current_id(&r).as_deref(), Some("saved1"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_broken_state_long_after_the_stop_starts_nothing() {
+        use std::sync::atomic::Ordering;
+        let (broken, hook) = offline_hook(&["saved1"]);
+        let r = rig_failing_radio(&[], RADIO_FIRST, hook);
+        r.player.play_next(song("A", Some(200))).await.unwrap();
+        wait_call(&r.engine, "play:A").await;
+        quiesce().await;
+        end_track(&r).await;
+        wait_stopped(&r).await;
+
+        tokio::time::sleep(OFFLINE_RESUME_WINDOW + Duration::from_secs(1)).await;
+        broken.store(true, Ordering::SeqCst);
+        r.player.refresh_suggestions().await.unwrap();
+        quiesce().await;
+        assert_eq!(view(&r).status, Status::Stopped);
+        assert_eq!(r.source.opens(), ["A", "X", "Y", "Z"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_broken_state_starts_nothing_on_an_idle_player() {
+        use std::sync::atomic::Ordering;
+        let (broken, hook) = offline_hook(&["saved1"]);
+        let r = rig_failing_radio(&[], RADIO_FIRST, hook);
+        broken.store(true, Ordering::SeqCst);
+        r.player.refresh_suggestions().await.unwrap();
+        quiesce().await;
+        assert_eq!(view(&r).status, Status::Stopped);
+        assert!(r.source.opens().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn offline_songs_follow_a_queue_that_failed_while_youtube_is_broken() {
+        use std::sync::atomic::Ordering;
+        let (broken, hook) = offline_hook(&["saved1", "saved2"]);
+        let r = rig_failing_radio(&["B", "C", "D", "E"], Duration::ZERO, hook);
+        broken.store(true, Ordering::SeqCst);
+        r.player.play_next(song("B", Some(200))).await.unwrap();
+        r.player
+            .add(["C", "D", "E"].map(radio_song).into(), AddAt::End)
+            .await
+            .unwrap();
+        // Four songs fail, past the cap, then autoplay goes on with an offline song.
+        wait_call(&r.engine, "play:saved1").await;
+        assert_eq!(current_id(&r).as_deref(), Some("saved1"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn offline_songs_that_fail_do_not_spin() {
+        use std::sync::atomic::Ordering;
+        let (broken, hook) = offline_hook(&["B", "C", "D", "E", "F", "G"]);
+        let r = rig_failing_radio(&["B", "C", "D", "E", "F", "G"], Duration::ZERO, hook);
+        broken.store(true, Ordering::SeqCst);
+        r.player.play_next(song("B", Some(200))).await.unwrap();
+        wait_stopped(&r).await;
+        assert_eq!(r.source.opens().len(), MAX_AUTOPLAY_FAILURES as usize);
     }
 
     #[tokio::test(start_paused = true)]
@@ -3845,6 +4087,7 @@ mod tests {
                 history: History::new(Db::in_memory()),
                 enabled: false,
                 hidden: crate::hidden::Hidden::in_memory(),
+                offline_first: None,
             },
             Duration::from_secs(crossfade_secs),
             Repeat::Off,

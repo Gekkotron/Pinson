@@ -26,7 +26,7 @@ use crate::player::StateView;
 use commands::{Outcome, dispatch};
 use protocol::{OFFLINE, ONLINE, Topics, discovery_payload, parse_command};
 use sources::{current_source, playlist_items, source_list};
-use state::{Input, Tracker, color_for};
+use state::{Input, Tracker, YOUTUBE_BROKEN, color_for};
 
 /// Player changes within this window go out as one state message.
 const DEBOUNCE: Duration = Duration::from_millis(250);
@@ -224,6 +224,7 @@ impl Publisher {
         let mut player = self.app.player.subscribe();
         let mut playlists = self.app.playlists.subscribe();
         let mut outputs = self.app.outputs.subscribe();
+        let mut youtube = self.app.health.subscribe_broken();
         let mut deadline: Option<Instant> = None;
         loop {
             let debounce = async {
@@ -254,6 +255,12 @@ impl Publisher {
                     deadline.get_or_insert_with(|| Instant::now() + DEBOUNCE);
                 }
                 changed = outputs.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    deadline.get_or_insert_with(|| Instant::now() + DEBOUNCE);
+                }
+                changed = youtube.changed() => {
                     if changed.is_err() {
                         return;
                     }
@@ -328,6 +335,7 @@ impl Publisher {
             source: current_source(&outputs),
             source_list: source_list(&outputs),
             playlists: playlist_items(&self.app.playlists.list()),
+            problem: self.app.health.broken().map(|_| YOUTUBE_BROKEN),
         };
         if let Some(out) = self.tracker.update(input, force) {
             match serde_json::to_vec(&out) {

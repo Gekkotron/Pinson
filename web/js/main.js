@@ -1,5 +1,5 @@
 // App shell: sidebar + player bar (laptop), bottom tabs + mini player (phone), routes,
-// reconnect banner, song-failed notices and the position ticker.
+// reconnect and broken-YouTube banners, song-failed notices and the position ticker.
 
 import { playlists } from './api.js';
 import { coverColor } from './color.js';
@@ -274,9 +274,13 @@ store.on('state', () => {
 });
 
 // ---------- banner, notices, shortcuts ----------
-store.on('connection', (on) => {
-  $('banner').hidden = on;
-});
+// While reconnecting, only the reconnect banner shows: the YouTube state may be stale.
+const paintBanners = () => {
+  $('banner').hidden = store.connected;
+  $('yt-banner').hidden = !(store.connected && store.youtubeBroken);
+};
+store.on('connection', paintBanners);
+store.on('youtube', paintBanners);
 // The server was updated while this page was open: its JS may be out of date.
 store.on('updated', () => {
   toast('Pinson was updated', { action: { label: 'Reload', onSelect: () => location.reload() }, ms: 10 * 60 * 1000 });
