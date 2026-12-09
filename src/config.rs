@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::output::{OutputChoice, OutputKind};
 
@@ -240,6 +240,38 @@ impl Config {
             },
             name: None,
         })
+    }
+
+    /// One line with the settings in effect, for the startup log. Secrets are masked.
+    pub fn summary(&self) -> String {
+        let engine = self
+            .engine
+            .and_then(|kind| kind.to_possible_value())
+            .map_or_else(|| "none".to_owned(), |v| v.get_name().to_owned());
+        let cap = match self.offline_max_gb {
+            0 => "no cap".to_owned(),
+            gb => format!("cap {gb} GB"),
+        };
+        let mut mqtt = match (self.mqtt(), self.mqtt_broker.as_deref()) {
+            (Ok(Some(m)), _) => format!("{}:{}", m.host, m.port),
+            (_, Some(broker)) => broker.to_owned(),
+            (_, None) => "off".to_owned(),
+        };
+        if self.mqtt_broker.is_some() {
+            if let Some(user) = &self.mqtt_user {
+                mqtt.push_str(&format!(" user={user}"));
+            }
+            if self.mqtt_password.is_some() {
+                mqtt.push_str(" password=***");
+            }
+        }
+        format!(
+            "settings: bind={} port={} engine={engine} db={} offline={} ({cap}) mqtt={mqtt}",
+            self.bind,
+            self.port,
+            self.db.display(),
+            self.offline_dir().display(),
+        )
     }
 
     /// The MQTT settings, or `None` when no broker is configured.
@@ -576,5 +608,60 @@ mod tests {
         let debug = format!("{mqtt:?}");
         assert!(debug.contains("***"), "{debug}");
         assert!(!debug.contains(r#"password: Some("p")"#), "{debug}");
+    }
+
+    #[test]
+    fn summary_shows_the_effective_settings() {
+        let cfg = Config::try_parse_from(["pinson", "--db", "data/pinson.db"]).unwrap();
+        assert_eq!(
+            cfg.summary(),
+            "settings: bind=0.0.0.0 port=8082 engine=none db=data/pinson.db \
+             offline=data/offline (cap 20 GB) mqtt=off"
+        );
+        let cfg = Config::try_parse_from([
+            "pinson",
+            "--engine",
+            "nidoo",
+            "--offline-max-gb",
+            "0",
+            "--mqtt-broker",
+            "broker.lan",
+        ])
+        .unwrap();
+        let summary = cfg.summary();
+        assert!(summary.contains(" engine=nidoo "), "{summary}");
+        assert!(summary.contains("(no cap)"), "{summary}");
+        assert!(summary.ends_with(" mqtt=broker.lan:1883"), "{summary}");
+    }
+
+    #[test]
+    fn summary_masks_the_mqtt_password() {
+        let cfg = Config::try_parse_from([
+            "pinson",
+            "--mqtt-broker",
+            "broker.lan:1884",
+            "--mqtt-user",
+            "pinson",
+            "--mqtt-password",
+            "hunter2",
+        ])
+        .unwrap();
+        let summary = cfg.summary();
+        assert!(
+            summary.ends_with(" mqtt=broker.lan:1884 user=pinson password=***"),
+            "{summary}"
+        );
+        assert!(!summary.contains("hunter2"), "{summary}");
+        assert!(!summary.contains('\n'), "{summary}");
+    }
+
+    #[test]
+    fn summary_shows_an_unreadable_broker_as_given() {
+        let cfg = Config::try_parse_from(["pinson", "--mqtt-broker", "host:abc"]).unwrap();
+        assert!(
+            cfg.summary().ends_with(" mqtt=host:abc"),
+            "{}",
+            cfg.summary()
+        );
     }
 }
