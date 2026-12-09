@@ -906,6 +906,10 @@ svg.icon { display: block; fill: currentColor; flex: none; }
   animation: drop .3s var(--ease);
 }
 .banner-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+/* YouTube playback is broken: a link to the Health page, where the update is one tap. */
+a.banner-bad { color: var(--text); text-decoration: none; white-space: normal; max-width: min(92vw, 480px); }
+.banner-bad .banner-dot { flex: none; background: var(--danger); animation: none; }
+@media (hover: hover) { a.banner-bad:hover { border-color: var(--danger); } }
 .toast {
   position: fixed;
   left: 50%;

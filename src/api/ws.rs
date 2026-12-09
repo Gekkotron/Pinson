@@ -9,26 +9,21 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
 use super::{Services, song_payload};
-use crate::favorites::Favorites;
 use crate::offline::Offline;
 use crate::output::browser::{DeviceCommand, DeviceHub, DeviceReport, Hello, Loaded, SessionGuard};
-use crate::output::{OutputView, Outputs, valid_device_id};
-use crate::player::{PlayerHandle, PlayerState};
-use crate::playlists::{PlaylistSummary, Playlists};
+use crate::output::{OutputView, valid_device_id};
+use crate::player::PlayerState;
+use crate::playlists::PlaylistSummary;
 use crate::song::Song;
 
 pub(super) async fn ws(State(app): State<Services>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| {
-        ws_session(
-            socket,
-            app.player,
-            app.favorites,
-            app.playlists,
-            app.outputs,
-            app.devices,
-            app.offline,
-        )
-    })
+    upgrade.on_upgrade(move |socket| ws_session(socket, app))
+}
+
+/// `{"type": "youtube", "broken": {"error", "since"} | null}`.
+fn youtube_message(broken: &Option<crate::health::Broken>) -> Message {
+    let value = json!({ "type": "youtube", "broken": broken });
+    Message::Text(value.to_string().into())
 }
 
 /// `{"type": "playlists", "playlists": [...]}`.
@@ -154,16 +149,19 @@ fn client_message(text: &str, devices: &DeviceHub, device: &mut Option<Connected
     }
 }
 
-async fn ws_session(
-    mut socket: WebSocket,
-    player: PlayerHandle,
-    favorites: Favorites,
-    playlists: Playlists,
-    outputs: Outputs,
-    devices: DeviceHub,
-    offline: Offline,
-) {
+async fn ws_session(mut socket: WebSocket, app: Services) {
+    let Services {
+        player,
+        favorites,
+        playlists,
+        outputs,
+        devices,
+        offline,
+        health,
+        ..
+    } = app;
     let mut device: Option<Connected> = None;
+    let mut youtube = health.subscribe_broken();
     let mut states = player.subscribe();
     let mut favs = favorites.subscribe();
     let mut lists = playlists.subscribe();
@@ -184,6 +182,11 @@ async fn ws_session(
     }
     let first_output = output_message(&output_changes.borrow_and_update());
     if socket.send(first_output).await.is_err() {
+        return;
+    }
+    // Only while broken: a tab starts out assuming YouTube works.
+    let broken = youtube.borrow_and_update().clone();
+    if broken.is_some() && socket.send(youtube_message(&broken)).await.is_err() {
         return;
     }
     loop {
@@ -212,6 +215,12 @@ async fn ws_session(
                     break;
                 }
                 output_message(&output_changes.borrow_and_update())
+            }
+            changed = youtube.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                youtube_message(&youtube.borrow_and_update().clone())
             }
             changed = local_changes.changed() => {
                 if changed.is_err() {

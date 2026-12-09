@@ -623,6 +623,7 @@ Versions, the last playback check, the yt-dlp update state and the recent proble
   ],
   "output": { "name": "Nidoo", "kind": "nidoo" },
   "check": null,
+  "broken": null,
   "problems": [
     { "at": "2026-11-23T09:30:00Z", "level": "warn", "target": "pinson::player", "message": "...", "count": 2 }
   ]
@@ -632,7 +633,8 @@ Versions, the last playback check, the yt-dlp update state and the recent proble
 - `ytDlp.version` and `latest` are `null` when unknown (yt-dlp can't run, or PyPI can't be reached). `latest` comes from PyPI, cached for 6 hours. `managed` is true when Pinson runs its own updated copy instead of the configured `MUSIC_YT_DLP`.
 - `ytDlp.update` is one of `{"state":"idle"}`, `{"state":"running","startedAt"}`, `{"state":"done","version","at","switched"}` or `{"state":"failed","error","at","log":[...]}`. `log` holds the last 20 lines of the venv and pip output.
 - `tools` lists ffmpeg and deno; `version` is `null` when the tool isn't found. `output` is `null` when no output is chosen.
-- `check` is the last result of `POST /api/health/check`, or `null` before the first one.
+- `check` is the last result of `POST /api/health/check`, or `null` before the first one. Pinson also runs the check itself, see [Broken YouTube playback](#broken-youtube-playback).
+- `broken` is `{"error": "...", "since": "<RFC 3339>"}` while YouTube playback is broken, else `null`. `error` and `since` come from the first check that failed.
 - `problems` are the last 50 WARN and ERROR log events since start, newest first; consecutive repeats are collapsed into one entry with a `count`.
 
 ### POST /api/health/check
@@ -648,6 +650,18 @@ On failure `ok` is `false` and `error` holds yt-dlp's last error line instead of
 ### POST /api/health/yt-dlp/update
 
 Installs or upgrades yt-dlp in Pinson's own Python venv (`yt-dlp/` next to `pinson.db`; needs `python3`) and, if the result is not older than the configured yt-dlp, uses it for the next songs. A song already playing keeps its process. Answers 202 with the `update` object (`{"state":"running","startedAt":"..."}`) and finishes in the background (5 minutes at most); poll `GET /api/health` for the outcome. Answers 409 `{"error": "..."}` if an update is already running.
+
+### Broken YouTube playback
+
+When 3 songs in a row fail to open with yt-dlp, Pinson runs the [playback check](#post-apihealthcheck) itself. Songs played from an offline copy do not count, and a song that opens resets the count. A failed check, run by Pinson or by `POST /api/health/check`, marks YouTube playback broken. A check that passes clears it.
+
+While it is broken:
+
+- Every [WebSocket](#websocket) client gets a `youtube` message, and Pinson sends it again when it is fixed.
+- The [MQTT](#mqtt) state's `problem` is `"youtube_broken"`.
+- Autoplay suggests favorites saved on the server: first the radio's songs that have a copy, then the other saved favorites.
+- Pinson checks again when a song opens, when a yt-dlp update finishes, and every 30 minutes.
+- With `--yt-dlp-auto-update` (`MUSIC_YT_DLP_AUTO_UPDATE`), Pinson starts the [yt-dlp update](#post-apihealthyt-dlpupdate) itself, at most once every 6 hours.
 
 ### GET /api/mixes
 
@@ -2066,6 +2080,7 @@ The server sends text frames. Each frame is a JSON object with a `type` field. C
 | `noOutput` | A song was started while no output is chosen. It stays paused | `{"type": "noOutput"}` |
 | `songFailed` | A song could not be played and was skipped | `{"type": "songFailed", "entryId": 5, "title": "...", "reason": "..."}` |
 | `autoplayFailed` | Autoplay suggestions could not be loaded. Sent once, then not again until a load succeeds | `{"type": "autoplayFailed"}` |
+| `youtube` | Right after the first `output` while YouTube playback is broken, then whenever it breaks or is fixed | `{"type": "youtube", "broken": {"error": "...", "since": "2026-12-09T16:00:00Z"}}`, or `"broken": null` once fixed. See [Broken YouTube playback](#broken-youtube-playback). |
 | `device.load` | To the tab that plays, when a song starts or a tab (re)connects | `{"type": "device.load", "generation": 3, "url": "/api/device/stream/3?device=3f9c1a7e5b2d4c60&fromMs=0", "startMs": 0, "chained": false, "paused": false}` |
 | `device.pause` | To the tab that plays, when Pinson pauses | `{"type": "device.pause"}` |
 | `device.resume` | To the tab that plays, when Pinson resumes | `{"type": "device.resume"}` |
@@ -2280,7 +2295,8 @@ In general: `<discovery_prefix>/media_player/<root>/player/config`, `<root>/stat
   "position_at": "2026-11-06T10:13:43.020Z",
   "source": "nidoo",
   "source_list": [{"id": "nidoo", "name": "Nidoo"}, {"id": "stream", "name": "Stream URL"}],
-  "playlists": [{"id": "favorites", "name": "Favorites"}, {"id": "k3Xq9aVbTz", "name": "Morning"}]
+  "playlists": [{"id": "favorites", "name": "Favorites"}, {"id": "k3Xq9aVbTz", "name": "Morning"}],
+  "problem": null
 }
 ```
 
@@ -2300,6 +2316,7 @@ Every key is always present.
 | `source` | string or `null` | Id of the current output, one of `source_list`. `null` when there is none, or when it is a browser tab or the log output. |
 | `source_list` | array of `{id, name}` | The outputs `play_playlist` may switch to, named as the output picker names them. Never a browser tab or the log output. An id is the kind's lowercase name (`nidoo`, `snapcast`, `stream`, `local`) or, for a discovered device, `chromecast:<id>`, `upnp:<udn>`, `airplay:<id>`. Stable across restarts. |
 | `playlists` | array of `{id, name}` | `favorites` first, then your playlists in the usual order (most recently updated first). |
+| `problem` | string or `null` | `"youtube_broken"` while [YouTube playback is broken](#broken-youtube-playback), so the hub can announce it. Present in every state, idle included. Other values may come later: ignore unknown ones. |
 
 Position: while `state` is `playing`, show `position_s + max(0, now - position_at)`, clamped to `duration_s`. `position_at` can be up to about 1 s in the future right after playback starts: the speakers have not caught up yet, so the position holds still until then. While a song is still loading (after `play_media`, `next`, `previous` or a seek), `state` is `playing` and `position_at` is `null`: hold the bar still at `position_s` (0 after `play_media`, `next` and `previous`, the new offset after a seek). Pinson publishes again with a real `position_at` as soon as the audio starts.
 
@@ -2307,6 +2324,7 @@ When a state is published:
 
 - On play, pause, song change, seek, restart, when a song that was loading starts moving, and when the cover colour arrives (first with `color: null`, then again with the colour).
 - When `source`, `source_list` or `playlists` change (an output is picked or discovered, a playlist is created, renamed or deleted), even while idle.
+- When `problem` changes, even while idle.
 - Not on position ticks, queue changes, or Autoplay suggestion changes.
 - Changes within 250 ms go out as one message.
 - After `play_media`, and after `next` or `previous` that acted, at once and always with a fresh `position_at`, even if nothing else changed. A hub can take that message as the reply.
