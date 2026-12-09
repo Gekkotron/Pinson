@@ -14,6 +14,7 @@ const IDLE = Object.freeze({
   autoplay: NO_AUTOPLAY,
   crossfadeSecs: 0,
   repeat: 'off',
+  equaliser: null,
   version: -1,
   sleep: null,
   sleepEndsAt: null,
@@ -184,6 +185,8 @@ function applyState(msg) {
     crossfadeAvailable: msg.crossfadeAvailable ?? true,
     // null: an older server without repeat (the button hides).
     repeat: msg.repeat ?? null,
+    // null: an older server without the equaliser (the Bass and Treble rows hide).
+    equaliser: msg.equaliser ?? null,
     version: msg.version,
     sleep: msg.sleep || null,
     sleepEndsAt: sleepEndsAt(msg.sleep),

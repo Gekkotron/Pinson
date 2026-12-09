@@ -2467,6 +2467,42 @@ async fn crossfade_put_rejects_bad_values() {
 }
 
 #[tokio::test]
+async fn equaliser_setting_persists_and_shows_in_state() {
+    let services = services_with_radio(FakeRadio::default(), true);
+    let db = services.db.clone();
+    let app = app_from(services);
+    let (_, state) = send(&app, "GET", "/api/state", None).await;
+    assert_eq!(state["equaliser"], json!({"bass": 0, "treble": 0}));
+    let body = json!({"bass": 6, "treble": -3});
+    let (status, _) = send(&app, "PUT", "/api/equaliser", Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, state) = send(&app, "GET", "/api/state", None).await;
+    assert_eq!(state["equaliser"], json!({"bass": 6, "treble": -3}));
+    assert_eq!(
+        pinson::equaliser::eq_settings(&db).unwrap(),
+        pinson::equaliser::EqSettings {
+            bass: 6,
+            treble: -3
+        }
+    );
+}
+
+#[tokio::test]
+async fn equaliser_put_rejects_bad_values() {
+    for body in [
+        json!({"bass": 7, "treble": 0}),
+        json!({"bass": 0, "treble": -7}),
+        json!({"bass": 1.5, "treble": 0}),
+        json!({"bass": 300, "treble": 0}),
+        json!({"bass": 0}),
+    ] {
+        let (status, res) = send(&app(), "PUT", "/api/equaliser", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(res["error"].is_string());
+    }
+}
+
+#[tokio::test]
 async fn repeat_setting_persists_and_shows_in_state() {
     let services = services_with_radio(FakeRadio::default(), true);
     let db = services.db.clone();

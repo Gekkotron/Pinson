@@ -13,6 +13,7 @@ use pinson::artwork::ArtworkProxy;
 use pinson::autoplay::{autoplay_enabled, crossfade_secs, repeat_mode};
 use pinson::config::Config;
 use pinson::db::Db;
+use pinson::equaliser::eq_settings;
 use pinson::errlog::ErrorLog;
 use pinson::favorites::Favorites;
 use pinson::follows::{Follows, REFRESH_INTERVAL, REFRESH_PAUSE, spawn_refresher};
@@ -172,6 +173,7 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
         Duration::from_secs(crossfade_secs(&db)?.into()),
         repeat_mode(&db)?,
     );
+    player.set_equaliser(eq_settings(&db)?).await?;
     let devices = DeviceHub::new(player.clone(), Duration::from_secs(10));
     let streams = SongStreams::default();
     let outputs = Outputs::start(
