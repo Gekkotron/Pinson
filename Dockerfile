@@ -8,10 +8,13 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
+# The commit shown on the Health page; .git is not copied, so update.sh passes it
+# (through compose.yml). Empty shows "dev".
+ARG GIT_SHA=
 # This computer needs the host's sound card, which a container usually can't reach.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked --no-default-features \
+    PINSON_GIT_SHA="${GIT_SHA}" cargo build --release --locked --no-default-features \
  && cp target/release/Pinson /usr/local/bin/pinson
 
 FROM debian:trixie-slim

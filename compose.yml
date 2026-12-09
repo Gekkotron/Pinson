@@ -13,7 +13,11 @@
 
 services:
   pinson:
-    build: .
+    build:
+      context: .
+      args:
+        # The commit shown on the Health page; update.sh sets it, else "dev".
+        GIT_SHA: ${GIT_SHA:-}
     image: pinson:local
     container_name: pinson
     restart: unless-stopped

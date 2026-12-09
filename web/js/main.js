@@ -277,6 +277,10 @@ store.on('state', () => {
 store.on('connection', (on) => {
   $('banner').hidden = on;
 });
+// The server was updated while this page was open: its JS may be out of date.
+store.on('updated', () => {
+  toast('Pinson was updated', { action: { label: 'Reload', onSelect: () => location.reload() }, ms: 10 * 60 * 1000 });
+});
 store.on('notice', (msg) => {
   if (msg.type === 'songFailed') toast(`Skipped ${msg.title}: ${msg.reason}`, 4500);
   else if (msg.type === 'autoplayFailed') toast("Couldn't load autoplay suggestions");

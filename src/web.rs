@@ -34,6 +34,25 @@ async fn tv_lyrics(uri: Uri) -> Redirect {
     }
 }
 
+/// 8 hex digits that change when any file under `web/` changes: a SHA-256 over every
+/// file's path and SHA-256, in path order.
+pub fn assets_hash() -> String {
+    let mut paths: Vec<_> = Assets::iter().collect();
+    paths.sort();
+    let mut ctx = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    for path in paths {
+        if let Some(file) = Assets::get(&path) {
+            ctx.update(path.as_bytes());
+            ctx.update(&[0]);
+            ctx.update(&file.metadata.sha256_hash());
+        }
+    }
+    ctx.finish().as_ref()[..4]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 async fn asset(uri: Uri) -> Response {
     let path = match uri.path().trim_start_matches('/') {
         "" => "index.html",
