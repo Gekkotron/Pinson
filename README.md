@@ -17,7 +17,7 @@ Pinson (French for chaffinch, as in *gai comme un pinson*) is a small house musi
 - Remembers favorite songs (one tap shuffles and plays them all).
 - Can keep your favorites' audio on the server (a switch on the Favorites page), so they play instantly and keep playing when YouTube or `yt-dlp` breaks. MP3s with ID3 tags, cover art and available lyrics are saved in `offline/Artist - Title.mp3` next to the database. `MUSIC_OFFLINE_MAX_GB` controls the storage limit.
 - Keeps every song you play; find one again in Recently played (search it, grouped by day).
-- Health page: shows whether YouTube playback works (a one-tap check), the yt-dlp, ffmpeg and deno versions, and the recent warnings and errors, and updates yt-dlp from the phone. When 3 songs in a row fail to open, Pinson runs the check itself. If YouTube playback is broken, the app shows a banner that leads to the update, MQTT tells the home hub, and autoplay plays favorites saved on the server until a check passes again.
+- Health page: shows whether YouTube playback works (a one-tap check), the Pinson version and the git commit it was built from, the yt-dlp, ffmpeg and deno versions, and the recent warnings and errors, and updates yt-dlp from the phone. When 3 songs in a row fail to open, Pinson runs the check itself. If YouTube playback is broken, the app shows a banner that leads to the update, MQTT tells the home hub, and autoplay plays favorites saved on the server until a check passes again.
 - Stores your own playlists (create, rename, reorder, save an album as a playlist).
 - Shows synced lyrics from LRCLIB, with plain lyrics from LRCLIB or YouTube Music as a fallback.
 - Lets an AI assistant (Claude Code, Codex) read your listening history, build playlists and control playback; see [AI assistant (MCP)](#ai-assistant-mcp).
@@ -152,7 +152,7 @@ At startup Pinson logs one `settings:` line with the bind address, port, output,
 
 `docker ps` shows whether Pinson is `(healthy)`. If it hangs (the database or the player stops answering), it exits after about 90 s and Docker starts it again; see `GET /healthz` in [docs/api.md](docs/api.md).
 
-Logs: `docker compose logs -f pinson`. Update: `./update.sh` pulls the latest code, rebuilds the image and restarts Pinson, which stops the song that is playing; `./update.sh --no-pull` rebuilds the code already checked out. The Health page can update yt-dlp without a rebuild: updates land in `data/yt-dlp` and survive rebuilds. When YouTube breaks playback, raise `YT_DLP_VERSION` in the `Dockerfile` and run `./update.sh`.
+Logs: `docker compose logs -f pinson`. Update: `./update.sh` pulls the latest code, rebuilds the image and restarts Pinson, which stops the song that is playing; `./update.sh --no-pull` rebuilds the code already checked out. The Health page then shows the new commit, and a page left open says "Pinson was updated" with a Reload button. A plain `docker compose up -d --build` shows the commit as "dev" unless you set `GIT_SHA`. The Health page can update yt-dlp without a rebuild: updates land in `data/yt-dlp` and survive rebuilds. When YouTube breaks playback, raise `YT_DLP_VERSION` in the `Dockerfile` and run `./update.sh`.
 
 ## Configuration
 

@@ -5,6 +5,7 @@ pub mod api;
 pub mod artwork;
 pub mod autoplay;
 pub mod backup;
+pub mod build_info;
 pub mod catalog;
 pub mod config;
 pub mod cover_color;

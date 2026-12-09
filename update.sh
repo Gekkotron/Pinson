@@ -41,7 +41,8 @@ main() {
     echo "code: $before -> $(git rev-parse --short HEAD)"
   fi
 
-  docker compose up -d --build
+  # The image has no .git: pass the commit so the Health page can show it.
+  GIT_SHA="$(git rev-parse --short=7 HEAD)" docker compose up -d --build
   docker compose ps pinson
   echo
   echo "Last log lines (follow with: docker compose logs -f pinson):"
