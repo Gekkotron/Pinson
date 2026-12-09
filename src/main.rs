@@ -11,13 +11,14 @@ use tracing_subscriber::{EnvFilter, fmt};
 
 use pinson::artwork::ArtworkProxy;
 use pinson::autoplay::{autoplay_enabled, crossfade_secs, repeat_mode};
-use pinson::config::Config;
+use pinson::config::{Command, Config};
 use pinson::db::Db;
 use pinson::equaliser::eq_settings;
 use pinson::errlog::ErrorLog;
 use pinson::favorites::Favorites;
 use pinson::follows::{Follows, REFRESH_INTERVAL, REFRESH_PAUSE, spawn_refresher};
 use pinson::health::Health;
+use pinson::healthz;
 use pinson::history::{self, History};
 use pinson::import::import_json_once;
 use pinson::loudness::{LevelCache, Loudness};
@@ -44,6 +45,20 @@ fn main() -> anyhow::Result<()> {
         Err(e) if e.not_found() => false,
         Err(e) => return Err(e).context("reading .env"),
     };
+    let cfg = Config::parse();
+    if let Some(Command::Healthcheck) = cfg.command {
+        let addr = healthz::probe_addr(cfg.bind, cfg.port);
+        return match healthz::probe(addr, healthz::CLIENT_TIMEOUT) {
+            Ok(()) => {
+                println!("ok");
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("unhealthy: {e}");
+                std::process::exit(1);
+            }
+        };
+    }
     let errors = ErrorLog::default();
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
@@ -53,7 +68,6 @@ fn main() -> anyhow::Result<()> {
     if dotenv {
         tracing::info!("loaded settings from .env");
     }
-    let cfg = Config::parse();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -249,6 +263,11 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
         tracing::info!("mqtt: {}:{} root {}", m.host, m.port, m.root);
         pinson::mqtt::spawn(m, services.clone())
     });
+    healthz::spawn_watchdog(
+        tokio::runtime::Handle::current(),
+        services.db.clone(),
+        services.player.clone(),
+    );
     let app = pinson::api::router(services.clone())
         .merge(pinson::mcp::router(services))
         .merge(pinson::web::web_routes());

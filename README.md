@@ -148,6 +148,8 @@ docker compose up -d --build
 
 Pinson upgrades the SQLite database on startup. Playlists, favorites and play history share song records. Each song can store a YouTube video ID, a local file reference, or both. File references for saved favorites are relative to the configured offline directory and are rebuilt from the cache on startup.
 
+`docker ps` shows whether Pinson is `(healthy)`. If it hangs (the database or the player stops answering), it exits after about 90 s and Docker starts it again; see `GET /healthz` in [docs/api.md](docs/api.md).
+
 Logs: `docker compose logs -f pinson`. Update: `./update.sh` pulls the latest code, rebuilds the image and restarts Pinson, which stops the song that is playing; `./update.sh --no-pull` rebuilds the code already checked out. The Health page can update yt-dlp without a rebuild: updates land in `data/yt-dlp` and survive rebuilds. When YouTube breaks playback, raise `YT_DLP_VERSION` in the `Dockerfile` and run `./update.sh`.
 
 ## Configuration

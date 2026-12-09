@@ -592,6 +592,17 @@ Response `200`: how many of each were added.
 | 413 | `{"error": "the file is bigger than 64 MiB"}` | The body is too large. |
 | 500 | `{"error": "restoring failed: <message>"}` | The database could not be written. Part of the file may be in; restoring it again is safe. |
 
+### GET /healthz
+
+Liveness probe for Docker and monitors. Spawns nothing: it takes the database lock without blocking (then runs `SELECT 1`) and sends the player a no-op command, both at once, each with 2 s to answer.
+
+| Status | Body | Cause |
+|---|---|---|
+| 200 | `ok` (plain text) | Both answered. |
+| 503 | `{"error": "<what did not answer>"}` | The database lock was held for over 2 s, or the player did not answer or has stopped. |
+
+`pinson healthcheck` asks it on `--bind`/`--port` (loopback when Pinson listens on every address) and exits 0 on a 200, else 1; the Dockerfile's `HEALTHCHECK` runs it. Pinson also checks itself every 30 s and exits after 3 failures in a row, so a restart policy brings a hung Pinson back.
+
 ### GET /api/health
 
 Versions, the last playback check, the yt-dlp update state and the recent problems.
