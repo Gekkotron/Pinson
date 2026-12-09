@@ -39,6 +39,12 @@ test('the output gaining or losing crossfade gives a new key', () => {
   assert.notEqual(upNextKey(state({ crossfadeAvailable: false })), upNextKey(state({ crossfadeAvailable: true })));
 });
 
+test('a bass or treble change gives a new key', () => {
+  const k = upNextKey(state({ equaliser: { bass: 0, treble: 0 } }));
+  assert.notEqual(upNextKey(state({ equaliser: { bass: 3, treble: 0 } })), k);
+  assert.notEqual(upNextKey(state({ equaliser: { bass: 0, treble: -3 } })), k);
+});
+
 test('nothing playing has a key too', () => {
   assert.equal(typeof upNextKey(state({ current: null, upcoming: [] })), 'string');
 });

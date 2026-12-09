@@ -4,7 +4,17 @@
 // "Up next" button that opens a sheet. The background is tinted from the cover colour.
 
 import { animateCover } from '../animated-artwork.js';
-import { player, playSuggestion, queueMove, queuePlay, queueRemove, setAutoplay, setCrossfade } from '../api.js';
+import {
+  player,
+  playSuggestion,
+  queueMove,
+  queuePlay,
+  queueRemove,
+  setAutoplay,
+  setCrossfade,
+  setEqualiser,
+} from '../api.js';
+import { EQ_CHOICES, eqLabel, withLevel } from '../equaliser.js';
 import { enableReorder } from '../reorder.js';
 import { upNextKey } from '../upnext-key.js';
 import { artistNameHref } from '../artist-page.js';
@@ -176,6 +186,29 @@ function crossfadeSection(list, secs, available) {
   if (!available) list.append(h('p', { class: 'upnext-based', text: 'Not available on this output' }));
 }
 
+/** The Bass and Treble rows: five levels each (−6 to +6 dB), on every output. Hidden for an
+    older server that has no equaliser. */
+function equaliserSection(list, eq) {
+  if (!eq) return;
+  for (const [band, name] of [['bass', 'Bass'], ['treble', 'Treble']]) {
+    const group = h(
+      'div',
+      { class: 'segmented', role: 'group', 'aria-label': `${name} (dB)` },
+      ...EQ_CHOICES.map((db) =>
+        h('button', {
+          type: 'button',
+          class: 'segmented-btn',
+          'aria-pressed': String(db === eq[band]),
+          'aria-label': `${name} ${eqLabel(db)} dB`,
+          text: eqLabel(db),
+          onclick: () => setEqualiser(withLevel(eq, band, db)).catch((err) => toast(err.message)),
+        }),
+      ),
+    );
+    list.append(h('div', { class: 'upnext-label upnext-auto-head' }, h('span', { text: name }), group));
+  }
+}
+
 // True while an Up next row is being dragged: a rebuild then would repaint the rows under the finger.
 let upNextDragging = false;
 
@@ -237,6 +270,7 @@ function upNextList(repaint) {
   }
   autoplaySection(list, s.autoplay);
   crossfadeSection(list, s.crossfadeSecs, s.crossfadeAvailable);
+  equaliserSection(list, s.equaliser);
   return list;
 }
 

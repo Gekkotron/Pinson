@@ -10,6 +10,7 @@ use anyhow::bail;
 use async_trait::async_trait;
 
 use super::AudioEngine;
+use crate::equaliser::Equaliser;
 use crate::fade::Fade;
 use crate::source::{PcmReader, PcmSource};
 
@@ -138,10 +139,13 @@ impl AudioEngine for FakeEngine {
     }
 }
 
-/// The video id a fake reader carries, looking through a `Fade` wrapper;
+/// The video id a fake reader carries, looking through `Equaliser` and `Fade` wrappers;
 /// "?" for any other reader.
 fn video_id_of(reader: &dyn PcmReader) -> String {
     let any: &dyn Any = reader;
+    if let Some(eq) = any.downcast_ref::<Equaliser>() {
+        return video_id_of(eq.inner());
+    }
     if let Some(fade) = any.downcast_ref::<Fade>() {
         return video_id_of(fade.inner());
     }

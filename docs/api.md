@@ -69,6 +69,7 @@ Nullable fields are sent as `null`, never omitted. When you POST a song, send th
   "crossfadeSecs": 6,
   "crossfadeAvailable": true,
   "repeat": "off",
+  "equaliser": { "bass": 0, "treble": 0 },
   "version": 12
 }
 ```
@@ -85,6 +86,7 @@ Nullable fields are sent as `null`, never omitted. When you POST a song, send th
 | `crossfadeSecs` | integer | How long one song blends into the next: `0` (off), `3`, `6` or `12`. `6` by default. See [PUT /api/crossfade](#put-apicrossfade). |
 | `crossfadeAvailable` | boolean | Whether the current output can crossfade. `false` on Chromecast, UPnP and browser outputs: songs play one by one there, whatever `crossfadeSecs` says. |
 | `repeat` | string | `"off"`, `"all"` or `"one"`. `"off"` by default. See [PUT /api/repeat](#put-apirepeat). |
+| `equaliser` | object | The tone controls: `bass` and `treble`, whole dB from `-6` to `6`. Both `0` (flat) by default. See [PUT /api/equaliser](#put-apiequaliser). |
 | `version` | integer | Increases on every change. |
 
 Idle: `current` is `null`, `status` is `"stopped"`, `positionMs` is `0`, `positionRunning` is `false`, `upcoming` is `[]`, `autoplay` is `{"enabled": <switch>, "basedOn": null, "songs": []}`, and `sleep` is `null` unless a timer is set.
@@ -946,6 +948,28 @@ The song that fades in becomes `current` when the fade starts, at `positionMs` 0
 | Status | Body | Cause |
 |---|---|---|
 | 400 | `{"error": "…"}` | Body missing, not JSON, or `seconds` is not 0, 3, 6 or 12. |
+| 500 | `{"error": "…"}` | The setting could not be saved. Nothing changed. |
+
+### PUT /api/equaliser
+
+Set the bass and treble levels. The choice is stored and survives a restart.
+
+Request:
+
+```http
+PUT /api/equaliser
+Content-Type: application/json
+
+{"bass": 3, "treble": -3}
+```
+
+`bass` and `treble` are whole dB from `-6` to `6`; both are required, `0` is flat. Response `204` (no body). The new levels show in `equaliser` of the next `state` message.
+
+The levels apply to the song already playing, on every output, once the output's own buffer has played out. Bass is a low shelf around 150 Hz, treble a high shelf around 6 kHz. A boost lowers the whole song by the largest boost first, so the boosted band keeps its old level and the rest gets quieter, instead of clipping.
+
+| Status | Body | Cause |
+|---|---|---|
+| 400 | `{"error": "…"}` | Body missing, not JSON, a level missing, or a level not a whole number from -6 to 6. |
 | 500 | `{"error": "…"}` | The setting could not be saved. Nothing changed. |
 
 ### PUT /api/repeat

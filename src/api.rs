@@ -22,6 +22,7 @@ use crate::backup::{Backup, RestoreError, RestoreReport};
 use crate::catalog::{Catalog, Collection, CollectionKind, CollectionSummary};
 use crate::cover_color::CoverColors;
 use crate::db::Db;
+use crate::equaliser::{EqSettings, set_eq_settings};
 use crate::favorites::{Favorites, FavoritesOrderError};
 use crate::follows::{FollowedArtist, Follows, MAX_NEW_RELEASES, Release};
 use crate::hidden::Hidden;
@@ -170,6 +171,7 @@ pub fn router(services: Services) -> Router {
         .route("/api/autoplay/play", post(autoplay_play))
         .route("/api/sleep", put(sleep_set).delete(sleep_cancel))
         .route("/api/crossfade", put(crossfade_set))
+        .route("/api/equaliser", put(equaliser_set))
         .route("/api/repeat", put(repeat_set))
         .route("/api/offline", get(offline_get).put(offline_set))
         .route("/api/favorites", get(favorites_list))
@@ -1275,6 +1277,27 @@ async fn crossfade_set(
     app.player
         .set_crossfade(Duration::from_secs(secs.into()))
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /api/equaliser`: store the bass and treble levels (whole dB, -6..=6),
+/// then apply them to the song already playing.
+async fn equaliser_set(
+    State(app): State<Services>,
+    body: Result<Json<EqSettings>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let settings = json_body(body)?;
+    if !settings.is_valid() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "bass and treble must be whole numbers from -6 to 6".into(),
+        ));
+    }
+    let db = app.db.clone();
+    tokio::task::spawn_blocking(move || set_eq_settings(&db, settings))
+        .await
+        .map_err(|e| anyhow::anyhow!("equaliser setting task failed: {e}"))??;
+    app.player.set_equaliser(settings).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

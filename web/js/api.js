@@ -79,6 +79,8 @@ export const queueMove = (entryId, after) => send('POST', `/api/queue/${enc(entr
 
 /** Crossfade length in seconds: 0, 3, 6 or 12. */
 export const setCrossfade = (seconds) => send('PUT', '/api/crossfade', { seconds });
+/** Bass and treble levels, whole dB from -6 to 6: `{bass, treble}`. */
+export const setEqualiser = (levels) => send('PUT', '/api/equaliser', levels);
 /** Repeat mode: "off", "all" (loop the queue) or "one" (loop the current song). */
 export const setRepeat = (mode) => send('PUT', '/api/repeat', { mode });
 // ---------- autoplay ----------

@@ -2,7 +2,8 @@
 // message also comes for play/pause, seeks and position re-syncs, and a rebuild makes new <img>s
 // that fade in again, so every cover would blink.
 
-/** The current entry, the upcoming entries, the autoplay section and the crossfade row; not status or position. */
+/** The current entry, the upcoming entries, the autoplay section, the crossfade row and the
+    Bass and Treble rows; not status or position. */
 export function upNextKey(state) {
-  return JSON.stringify([state.current, state.upcoming, state.autoplay, state.crossfadeSecs, state.crossfadeAvailable]);
+  return JSON.stringify([state.current, state.upcoming, state.autoplay, state.crossfadeSecs, state.crossfadeAvailable, state.equaliser]);
 }

@@ -17,6 +17,7 @@ use crate::autoplay::{RECENT_FILTER, Repeat, pick_suggestions};
 use crate::crossfade::{self, Chain, ChainEvent, ChainHandle, Withdrawn};
 use crate::engine::null::NullEngine;
 use crate::engine::{AudioEngine, EngineEvent};
+use crate::equaliser::{EqControl, EqSettings, Equaliser};
 use crate::fade::{Fade, FadeControl};
 use crate::hidden::Hidden;
 use crate::history::History;
@@ -110,6 +111,8 @@ pub struct PlayerState {
     /// Whether the current output can crossfade (see `AudioEngine::crossfades`).
     pub crossfade_available: bool,
     pub repeat: Repeat,
+    /// The bass and treble levels.
+    pub equaliser: EqSettings,
     clock: Clock,
 }
 
@@ -130,6 +133,8 @@ pub struct StateView {
     /// Whether the current output can crossfade; when false, songs play one after another.
     pub crossfade_available: bool,
     pub repeat: Repeat,
+    /// The bass and treble levels, in dB.
+    pub equaliser: EqSettings,
 }
 
 impl Clock {
@@ -203,6 +208,7 @@ impl PlayerState {
             crossfade_secs: self.crossfade.as_secs() as u32,
             crossfade_available: self.crossfade_available,
             repeat: self.repeat,
+            equaliser: self.equaliser,
         }
     }
 }
@@ -242,6 +248,7 @@ enum Command {
     SetSleep(Option<SleepRequest>, oneshot::Sender<()>),
     SetCrossfade(Duration, oneshot::Sender<()>),
     SetRepeat(Repeat, oneshot::Sender<()>),
+    SetEqualiser(EqSettings, oneshot::Sender<()>),
     PlaySuggestion(String, oneshot::Sender<bool>),
     SetOutput(Box<dyn AudioEngine>, oneshot::Sender<()>),
     ReleaseOutput(oneshot::Sender<()>),
@@ -346,6 +353,10 @@ impl PlayerHandle {
     /// Sets what happens when a song or the queue ends.
     pub async fn set_repeat(&self, mode: Repeat) -> anyhow::Result<()> {
         self.ask(|tx| Command::SetRepeat(mode, tx)).await
+    }
+    /// Sets the bass and treble levels, heard in the song already playing.
+    pub async fn set_equaliser(&self, settings: EqSettings) -> anyhow::Result<()> {
+        self.ask(|tx| Command::SetEqualiser(settings, tx)).await
     }
     /// Plays a suggested song now, keeping the queue. `false` (nothing
     /// changes) unless it is among the current suggestions.
@@ -623,6 +634,8 @@ struct Actor {
     sleep_at: Option<Instant>,
     /// Shared with the `Fade` wrapped around every reader the engine gets.
     fade: FadeControl,
+    /// The tone controls every reader handed to the engine applies.
+    eq: EqControl,
     /// Chain events (from the chain the engine reads) arrive here.
     chain_tx: mpsc::UnboundedSender<ChainEvent>,
     /// The chain handed to the engine for the current generation.
@@ -834,6 +847,11 @@ impl Actor {
             }
             Command::SetRepeat(mode, reply) => {
                 self.set_repeat(mode, now);
+                let _ = reply.send(());
+            }
+            Command::SetEqualiser(settings, reply) => {
+                self.eq.set(settings);
+                self.publish(now);
                 let _ = reply.send(());
             }
             Command::PlaySuggestion(video_id, reply) => {
@@ -1370,6 +1388,8 @@ impl Actor {
         };
         // The sleep fade wraps the chain, so it fades every song the chain plays.
         let reader: Box<dyn PcmReader> = Box::new(Fade::new(reader, self.fade.clone()));
+        // Outermost, so its saturation is the last word on every sample.
+        let reader: Box<dyn PcmReader> = Box::new(Equaliser::new(reader, self.eq.clone()));
         self.offer_blocked = None;
         if let Err(e) = self.engine.play_from(reader, self.generation, opened.start) {
             self.chain = None;
@@ -1671,6 +1691,7 @@ impl Actor {
             crossfade: self.crossfade,
             crossfade_available: engine_crossfades(self.engine.as_ref()),
             repeat: self.repeat,
+            equaliser: self.eq.get(),
             clock: self.clock,
         });
     }
@@ -1719,6 +1740,7 @@ fn spawn_player_inner(
         crossfade,
         crossfade_available: engine_crossfades(engine.as_ref()),
         repeat,
+        equaliser: EqSettings::default(),
         clock: Clock::default(),
     };
     let (state_tx, state_rx) = watch::channel(initial);
@@ -1765,6 +1787,7 @@ fn spawn_player_inner(
         sleep: None,
         sleep_at: None,
         fade: FadeControl::default(),
+        eq: EqControl::default(),
         chain_tx,
         chain: None,
         offer: None,
@@ -3425,6 +3448,62 @@ mod tests {
         assert_eq!(n, 4);
         *r.engine.last_reader.lock().unwrap() = Some(reader);
         i16::from_le_bytes([buf[0], buf[1]])
+    }
+
+    /// The last sample of the next second the engine's reader gives (filters settled).
+    async fn settled_sample(r: &Rig) -> i16 {
+        let mut reader = r.engine.last_reader.lock().unwrap().take().unwrap();
+        let mut buf = vec![0u8; 48_000 * 4];
+        let mut filled = 0;
+        while filled < buf.len() {
+            let n = reader.read(&mut buf[filled..]).await.unwrap();
+            assert!(n > 0);
+            filled += n;
+        }
+        *r.engine.last_reader.lock().unwrap() = Some(reader);
+        i16::from_le_bytes([buf[filled - 4], buf[filled - 3]])
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn equaliser_is_flat_by_default_and_published() {
+        let r = rig();
+        let json = serde_json::to_value(view(&r)).unwrap();
+        assert_eq!(
+            json["equaliser"],
+            serde_json::json!({"bass": 0, "treble": 0})
+        );
+        r.player
+            .set_equaliser(EqSettings {
+                bass: 4,
+                treble: -2,
+            })
+            .await
+            .unwrap();
+        let json = serde_json::to_value(view(&r)).unwrap();
+        assert_eq!(
+            json["equaliser"],
+            serde_json::json!({"bass": 4, "treble": -2})
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn equaliser_changes_the_song_already_playing() {
+        let r = tone_rig(10_000);
+        r.player.play_next(song("A", Some(200))).await.unwrap();
+        wait_call(&r.engine, "play:A").await;
+        assert_eq!(settled_sample(&r).await, 10_000);
+        // A constant is all bass: a 6 dB cut halves it.
+        r.player
+            .set_equaliser(EqSettings {
+                bass: -6,
+                treble: 0,
+            })
+            .await
+            .unwrap();
+        let cut = settled_sample(&r).await;
+        assert!((4_900..=5_100).contains(&cut), "{cut}");
+        r.player.set_equaliser(EqSettings::default()).await.unwrap();
+        assert_eq!(settled_sample(&r).await, 10_000);
     }
 
     fn sleep_json(r: &Rig) -> serde_json::Value {

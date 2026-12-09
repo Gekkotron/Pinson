@@ -11,6 +11,7 @@ pub mod cover_color;
 pub mod crossfade;
 pub mod db;
 pub mod engine;
+pub mod equaliser;
 pub mod errlog;
 pub mod fade;
 pub mod favorites;
