@@ -220,11 +220,11 @@ export const smartLists = (signal) => get('/api/smart', signal);
 export const smartList = (id, signal) => get('/api/smart/' + enc(id), signal);
 export const ytplaylist = (id) => get(`/api/ytplaylists/${enc(id)}`);
 
-export function lyrics(song) {
+export function lyrics(song, signal) {
   const q = new URLSearchParams({ videoId: song.videoId, title: song.title, artists: song.artists });
   if (song.album) q.set('album', song.album);
   if (song.durationSecs) q.set('durationSecs', String(song.durationSecs));
-  return get(`/api/lyrics?${q}`);
+  return get(`/api/lyrics?${q}`, signal);
 }
 
 

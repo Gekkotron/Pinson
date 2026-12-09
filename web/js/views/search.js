@@ -2,10 +2,12 @@
 // Laptop shows the three sections; on a phone chips switch which one is shown (CSS only).
 // With the box empty the page lists recent searches (shared by every device); a search is
 // remembered once it is used: Enter, a suggestion, a recent search, or a tap on a result.
+// A search of 3+ words may be a lyric line: the top songs then show the line it matched.
 
 import {
   clearSearchHistory,
   forgetSearch,
+  lyrics,
   queuePlay,
   rememberSearch,
   search,
@@ -17,6 +19,7 @@ import { icon } from '../icons.js';
 import { cover, emptyState, h, iconButton, pillButton, songMenu, songRow, toast } from '../ui.js';
 import { searchErrorInfo } from '../search-error.js';
 import { addRecent, removeRecent, sameSearch, tidyQuery } from '../recent-searches.js';
+import { bestLyricMatch, lyricLines, lyricQuery } from '../lyric-match.js';
 
 const KINDS = [
   ['songs', 'Songs'],
@@ -26,6 +29,8 @@ const KINDS = [
 ];
 const DEBOUNCE_MS = 300;
 const SUGGEST_MS = 150;
+const LYRIC_SONGS = 3; // how many top songs look for the lyric line a search matched
+const LYRIC_WAIT_MS = 400; // results stay this long before their lyrics are asked for
 
 let lastKind = 'songs'; // the phone chip, remembered while the app stays open
 
@@ -89,11 +94,13 @@ export function renderSearch(el, { query }) {
   let recentAbort = null;
   let remembered = ''; // the last search saved from this page, so using several results saves it once
   let saving = Promise.resolve(); // the last write; a reload of the list waits for it
+  let lyricTimer = 0;
+  let lyricAbort = null; // the lyrics fetches of the search on screen
 
   const input = h('input', {
     class: 'search-input',
     type: 'search',
-    placeholder: 'Search songs, artists, albums, playlists',
+    placeholder: 'Search songs, artists, albums, playlists, lyrics',
     'aria-label': 'Search YouTube Music',
     autocomplete: 'off',
     autocapitalize: 'off',
@@ -158,13 +165,18 @@ export function renderSearch(el, { query }) {
   setKind(kind);
 
   const setBody = (k, node) => sections[k].querySelector('.search-body').replaceChildren(node);
-  const intro = emptyState('search', 'Search YouTube Music', 'Find songs, artists, albums and playlists, then play them on the home speakers.');
+  const intro = emptyState(
+    'search',
+    'Search YouTube Music',
+    'Find songs, artists, albums and playlists, or a song from a line of its lyrics, then play them on the home speakers.',
+  );
 
   function run(q) {
     q = q.trim();
     if (q === shown) return;
     shown = onScreen = q;
     const mine = ++seq;
+    stopLyrics();
     // Keep the address in step so a reload or Back lands on the same search (no re-render).
     history.replaceState(history.state, '', q ? '#/search?q=' + encodeURIComponent(q) : '#/search');
     results.hidden = !q;
@@ -276,7 +288,9 @@ export function renderSearch(el, { query }) {
       (items) => {
         if (mine !== seq) return;
         if (!items.length) return setBody(k, h('div', { class: 'search-status', text: `No ${k} found for “${q}”.` }));
-        setBody(k, k === 'songs' ? songResults(items) : k === 'artists' ? artistResults(items) : collectionResults(items));
+        const body = k === 'songs' ? songResults(items) : k === 'artists' ? artistResults(items) : collectionResults(items);
+        setBody(k, body);
+        if (k === 'songs' && lyricQuery(q)) showLyricLines(body, items, q, mine);
       },
       (err) => {
         if (mine !== seq) return;
@@ -284,6 +298,39 @@ export function renderSearch(el, { query }) {
         setBody(k, searchError(err, k, () => mine === seq && load(k, q, mine)));
       },
     );
+  }
+
+  function stopLyrics() {
+    clearTimeout(lyricTimer);
+    if (lyricAbort) lyricAbort.abort();
+    lyricAbort = null;
+  }
+
+  // Under each of the top songs, the lyric line the search matched. Lyrics come after the results
+  // (never holding them up), a newer search drops them, and a song with none shows nothing.
+  function showLyricLines(listEl, songs, q, mine) {
+    stopLyrics();
+    const ctl = (lyricAbort = new AbortController());
+    lyricTimer = setTimeout(() => {
+      songs.slice(0, LYRIC_SONGS).forEach((song, i) => {
+        const row = listEl.children[i];
+        lyrics(song, ctl.signal).then(
+          (found) => {
+            if (mine !== seq || ctl.signal.aborted) return;
+            const match = bestLyricMatch(q, lyricLines(found), song);
+            if (!match) return;
+            row.querySelector('.song-text').append(
+              h(
+                'div',
+                { class: 'song-lyric', title: match.text },
+                match.runs.map((r) => h(r.bold ? 'b' : 'span', { text: r.text })),
+              ),
+            );
+          },
+          () => {}, // no lyrics, or LRCLIB is down: just no line
+        );
+      });
+    }, LYRIC_WAIT_MS);
   }
 
   function setActive(i) {
@@ -425,6 +472,7 @@ export function renderSearch(el, { query }) {
   return () => {
     clearTimeout(timer);
     seq++;
+    stopLyrics();
     if (recentAbort) recentAbort.abort();
     document.removeEventListener('pointerdown', onOutside);
     closeList();

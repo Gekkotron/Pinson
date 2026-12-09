@@ -470,6 +470,17 @@ svg.icon { display: block; fill: currentColor; flex: none; }
 }
 .song-title { font-size: 15px; font-weight: 500; }
 .song-sub { margin-top: 2px; color: var(--text-2); font-size: 13px; }
+/* Search: the lyric line a search matched, matched words bold */
+.song-lyric {
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 13px;
+  font-style: italic;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.song-lyric b { color: var(--text); font-weight: 600; }
 .song-when { min-width: 44px; color: var(--text-2); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
 .song-dur { display: none; min-width: 44px; color: var(--text-2); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
 .song-album { display: none; }
