@@ -18,6 +18,7 @@ pub mod favorites;
 pub mod follows;
 pub mod fuzzy;
 pub mod health;
+pub mod healthz;
 pub mod hidden;
 pub mod history;
 pub mod import;

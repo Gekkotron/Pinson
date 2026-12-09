@@ -5,7 +5,8 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use rusqlite::{Connection, Row, ToSql, TransactionBehavior};
@@ -212,6 +213,30 @@ impl Db {
     ) -> anyhow::Result<T> {
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         Ok(f(&mut conn)?)
+    }
+
+    /// Whether the database answers within `timeout`: waits for the lock
+    /// without blocking on it (so a deadlock can't hang the caller), then
+    /// runs `SELECT 1`. For the `/healthz` probe and the watchdog.
+    pub fn ping(&self, timeout: Duration) -> anyhow::Result<()> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let conn = match self.conn.try_lock() {
+                Ok(conn) => conn,
+                // Recovered as in `with`.
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
+                    anyhow::bail!("database lock held for over {timeout:?}")
+                }
+                Err(TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+            };
+            conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
+                .context("database did not answer SELECT 1")?;
+            return Ok(());
+        }
     }
 
     pub fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
@@ -604,5 +629,36 @@ mod tests {
             })
             .unwrap();
         assert_eq!(back, [bare, full]);
+    }
+
+    #[test]
+    fn ping_answers_when_the_lock_is_free() {
+        Db::in_memory().ping(Duration::from_millis(50)).unwrap();
+    }
+
+    #[test]
+    fn ping_fails_when_the_lock_is_held_past_the_timeout() {
+        let db = Db::in_memory();
+        let held = db.clone();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            held.with(|_| {
+                locked_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+                Ok(())
+            })
+            .unwrap();
+        });
+        locked_rx.recv().unwrap();
+        let started = Instant::now();
+        let err = db.ping(Duration::from_millis(100)).unwrap_err();
+        let took = started.elapsed();
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(err.to_string().contains("database"), "{err}");
+        assert!(took >= Duration::from_millis(100), "{took:?}");
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        db.ping(Duration::from_millis(50)).unwrap();
     }
 }

@@ -35,4 +35,9 @@ COPY --from=build /usr/local/bin/pinson /usr/local/bin/pinson
 # pinson.db and .env live here (./data on the host).
 WORKDIR /data
 EXPOSE 8082
+# `docker ps` shows (healthy) or (unhealthy). `pinson healthcheck` asks GET /healthz
+# (curl is gone from the image). The restart itself comes from Pinson: it exits after
+# 3 failed checks in a row, and compose.yml's restart policy starts it again.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD ["pinson", "healthcheck"]
 CMD ["pinson"]

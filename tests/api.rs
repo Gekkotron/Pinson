@@ -371,6 +371,51 @@ async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (St
 }
 
 #[tokio::test]
+async fn healthz_answers_ok_within_50_ms() {
+    let app = app();
+    // The first request warms the router up; the probe is timed on the next.
+    send(&app, "GET", "/healthz", None).await;
+    let started = std::time::Instant::now();
+    let res = app
+        .clone()
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let took = started.elapsed();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"ok");
+    assert!(took < Duration::from_millis(50), "{took:?}");
+}
+
+#[tokio::test]
+async fn healthz_is_503_when_the_database_lock_is_held() {
+    let services = services();
+    let held = services.db.clone();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        held.with(|_| {
+            locked_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+            Ok(())
+        })
+        .unwrap();
+    });
+    locked_rx.recv().unwrap();
+    let started = std::time::Instant::now();
+    let (status, body) = send(&app_from(services), "GET", "/healthz", None).await;
+    let took = started.elapsed();
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("database"), "{error}");
+    assert!(took >= Duration::from_secs(2), "{took:?}");
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+#[tokio::test]
 async fn animated_artwork_uses_configured_picore_or_returns_null() {
     let uri = "/api/artwork/animated?artist=BLACKPINK&album=JUMP";
     let (status, body) = send(&app(), "GET", uri, None).await;
