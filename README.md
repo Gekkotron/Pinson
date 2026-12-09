@@ -17,7 +17,7 @@ Pinson (French for chaffinch, as in *gai comme un pinson*) is a small house musi
 - Remembers favorite songs (one tap shuffles and plays them all).
 - Can keep your favorites' audio on the server (a switch on the Favorites page), so they play instantly and keep playing when YouTube or `yt-dlp` breaks. MP3s with ID3 tags, cover art and available lyrics are saved in `offline/Artist - Title.mp3` next to the database. `MUSIC_OFFLINE_MAX_GB` controls the storage limit.
 - Keeps every song you play; find one again in Recently played (search it, grouped by day).
-- Health page: shows whether YouTube playback works (a one-tap check), the yt-dlp, ffmpeg and deno versions, and the recent warnings and errors, and updates yt-dlp from the phone.
+- Health page: shows whether YouTube playback works (a one-tap check), the yt-dlp, ffmpeg and deno versions, and the recent warnings and errors, and updates yt-dlp from the phone. When 3 songs in a row fail to open, Pinson runs the check itself. If YouTube playback is broken, the app shows a banner that leads to the update, MQTT tells the home hub, and autoplay plays favorites saved on the server until a check passes again.
 - Stores your own playlists (create, rename, reorder, save an album as a playlist).
 - Shows synced lyrics from LRCLIB, with plain lyrics from LRCLIB or YouTube Music as a fallback.
 - Lets an AI assistant (Claude Code, Codex) read your listening history, build playlists and control playback; see [AI assistant (MCP)](#ai-assistant-mcp).
@@ -168,6 +168,7 @@ You can also put these variables in a `.env` file in the folder you start Pinson
 | `--cookies-from-browser` | `MUSIC_COOKIES_FROM_BROWSER` | unset | Passed to `yt-dlp` as `--cookies-from-browser`, for example `firefox`. |
 | `--cookies-file` | `MUSIC_COOKIES_FILE` | unset | Passed to `yt-dlp` as `--cookies`. Netscape cookie file. |
 | `--yt-clients` | `MUSIC_YT_CLIENTS` | `visionos` | YouTube clients `yt-dlp` asks for the stream (its `player_client`), comma-separated. `visionos` starts songs about 5 s sooner: the default clients get a pre-roll ad, and `yt-dlp` waits for it. A song that fails with these is retried with `yt-dlp`'s default. Set it empty to always use `yt-dlp`'s default. |
+| `--yt-dlp-auto-update` | `MUSIC_YT_DLP_AUTO_UPDATE` | off | When YouTube playback breaks, update `yt-dlp` as the Health page would, without waiting for a tap. At most once every 6 hours. `1`, `true`, `yes` or `on` turn it on. |
 | `--loudness` | `MUSIC_LOUDNESS` | `-14` | Target loudness in LUFS, from -30 to -5; `off` turns it off. Songs keep their own dynamics, and playback is about 4 to 6 dB quieter than without it. |
 | `--offline-dir` | `MUSIC_OFFLINE_DIR` | `offline/` next to the database | Directory for cached favorites. Relative paths are resolved from the working directory. |
 | `--offline-max-gb` | `MUSIC_OFFLINE_MAX_GB` | `20` | Most gigabytes of favorites kept on the server's disk when "Keep on the server" is on. When the saved songs reach it, downloading stops. `0` means no limit. |
@@ -202,7 +203,7 @@ Logging uses `RUST_LOG`. The default is `info`. For more detail, try `RUST_LOG=d
 ## Troubleshooting
 
 **Songs fail, or you see "Skipped ..." notices.**
-YouTube changes often. Update `yt-dlp`:
+YouTube changes often. When the app shows "YouTube playback is broken", tap it and update yt-dlp on the Health page. Outside Docker you can also update `yt-dlp` yourself:
 
 ```sh
 brew upgrade yt-dlp

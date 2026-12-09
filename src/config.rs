@@ -36,6 +36,15 @@ pub struct Config {
     /// A song that fails with these is opened again with yt-dlp's default.
     #[arg(long, env = "MUSIC_YT_CLIENTS", default_value = "visionos")]
     pub yt_clients: String,
+    /// When YouTube playback breaks, update yt-dlp without waiting for a tap on the Health
+    /// page: at most once every 6 hours. Off by default.
+    #[arg(
+        long,
+        env = "MUSIC_YT_DLP_AUTO_UPDATE",
+        action = clap::ArgAction::SetTrue,
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    pub yt_dlp_auto_update: bool,
     /// Target loudness in LUFS (-30 to -5), or `off`. Each song is measured as it loads and
     /// played at about this loudness.
     #[arg(long, env = "MUSIC_LOUDNESS", value_parser = parse_loudness, default_value = "-14", allow_negative_numbers = true)]
@@ -275,6 +284,22 @@ mod tests {
     }
 
     #[test]
+    fn yt_dlp_auto_update_is_a_flag_with_a_boolish_env() {
+        use clap::CommandFactory;
+        let cfg = Config::try_parse_from(["pinson", "--yt-dlp-auto-update"]).unwrap();
+        assert!(cfg.yt_dlp_auto_update);
+        let cmd = Config::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "yt_dlp_auto_update")
+            .expect("yt_dlp_auto_update arg");
+        assert_eq!(
+            arg.get_env(),
+            Some(std::ffi::OsStr::new("MUSIC_YT_DLP_AUTO_UPDATE"))
+        );
+    }
+
+    #[test]
     fn healthcheck_is_a_subcommand_that_keeps_the_port_flag() {
         let cfg = Config::try_parse_from(["pinson", "--port", "9000", "healthcheck"]).unwrap();
         assert_eq!(cfg.command, Some(Command::Healthcheck));
@@ -301,6 +326,7 @@ mod tests {
         assert_eq!(cfg.stream_latency_ms, 1000);
         assert!(cfg.cookies_from_browser.is_none());
         assert_eq!(cfg.yt_clients, "visionos");
+        assert!(!cfg.yt_dlp_auto_update);
         assert_eq!(cfg.loudness, Some(-14.0));
         assert_eq!(cfg.offline_max_gb, 20);
         assert_eq!(cfg.db, PathBuf::from("pinson.db"));

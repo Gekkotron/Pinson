@@ -351,6 +351,7 @@ mod tests {
                 history,
                 enabled: false,
                 hidden: crate::hidden::Hidden::in_memory(),
+                offline_first: None,
             },
             std::time::Duration::ZERO,
             crate::autoplay::Repeat::Off,

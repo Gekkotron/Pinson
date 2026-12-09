@@ -1004,6 +1004,7 @@ mod tests {
                 history: crate::history::History::new(crate::db::Db::in_memory()),
                 enabled: false,
                 hidden: crate::hidden::Hidden::in_memory(),
+                offline_first: None,
             },
             std::time::Duration::ZERO,
             crate::autoplay::Repeat::Off,
