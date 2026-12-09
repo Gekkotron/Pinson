@@ -30,6 +30,7 @@ pub mod moods;
 pub mod mqtt;
 pub mod offline;
 pub mod output;
+pub mod playback_watch;
 pub mod player;
 pub mod playlists;
 pub mod queue;

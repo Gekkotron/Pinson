@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::autoplay::{RECENT_FILTER, Repeat, pick_suggestions};
+use crate::autoplay::{RECENT_FILTER, Repeat, pick_suggestions, prefer_offline};
 use crate::crossfade::{self, Chain, ChainEvent, ChainHandle, Withdrawn};
 use crate::engine::null::NullEngine;
 use crate::engine::{AudioEngine, EngineEvent};
@@ -72,7 +72,13 @@ pub struct Autoplay {
     pub enabled: bool,
     /// Songs and artists left out of suggestions.
     pub hidden: Hidden,
+    /// While YouTube playback is broken, the songs with an offline copy (favorites) to
+    /// suggest instead; `None` from it, or no hook, suggests from the radio as usual.
+    pub offline_first: Option<OfflineFirst>,
 }
+
+/// See [`Autoplay::offline_first`].
+pub type OfflineFirst = Arc<dyn Fn() -> Option<Vec<Song>> + Send + Sync>;
 
 /// What a client asks the sleep timer to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -612,6 +618,7 @@ struct Actor {
     radio: Arc<dyn Radio>,
     history: History,
     hidden: Hidden,
+    offline_first: Option<OfflineFirst>,
     /// The queue entry the suggestions are (being) fetched for.
     seed: Option<EntryId>,
     /// The last radio fetched and the recent history it was filtered with.
@@ -1080,7 +1087,13 @@ impl Actor {
                 .iter()
                 .map(|e| e.song.video_id.clone()),
         );
-        pick_suggestions(&self.radio_songs, &exclude, &self.hidden.snapshot())
+        let hidden = self.hidden.snapshot();
+        match self.offline_first.as_ref().and_then(|local| local()) {
+            Some(local) => {
+                pick_suggestions(&prefer_offline(&self.radio_songs, local), &exclude, &hidden)
+            }
+            None => pick_suggestions(&self.radio_songs, &exclude, &hidden),
+        }
     }
 
     /// Something is current and, if the caller named an entry, it's that one.
@@ -1775,6 +1788,7 @@ fn spawn_player_inner(
         radio: autoplay.radio,
         history: autoplay.history,
         hidden: autoplay.hidden,
+        offline_first: autoplay.offline_first,
         seed: None,
         radio_songs: Vec::new(),
         recent: HashSet::new(),
@@ -1826,6 +1840,16 @@ mod tests {
     }
 
     fn rig_engine(engine: FakeEngine, source: FakeSource, radio: FakeRadio, enabled: bool) -> Rig {
+        rig_offline_first(engine, source, radio, enabled, None)
+    }
+
+    fn rig_offline_first(
+        engine: FakeEngine,
+        source: FakeSource,
+        radio: FakeRadio,
+        enabled: bool,
+        offline_first: Option<OfflineFirst>,
+    ) -> Rig {
         let (tx, rx) = mpsc::unbounded_channel();
         let history = History::new(Db::in_memory());
         let player = spawn_player(
@@ -1837,6 +1861,7 @@ mod tests {
                 history: history.clone(),
                 enabled,
                 hidden: crate::hidden::Hidden::in_memory(),
+                offline_first,
             },
             std::time::Duration::ZERO,
             crate::autoplay::Repeat::Off,
@@ -1964,6 +1989,7 @@ mod tests {
                 history: history.clone(),
                 enabled: false,
                 hidden: crate::hidden::Hidden::in_memory(),
+                offline_first: None,
             },
             std::time::Duration::ZERO,
             crate::autoplay::Repeat::Off,
@@ -3079,6 +3105,38 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn broken_youtube_suggests_offline_songs() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let radio = FakeRadio::default();
+        radio.set("A", ["A", "x", "saved1", "y"].map(radio_song).into());
+        let broken = Arc::new(AtomicBool::new(false));
+        let flag = broken.clone();
+        let hook: OfflineFirst = Arc::new(move || {
+            flag.load(Ordering::SeqCst)
+                .then(|| ["saved2", "A", "saved1"].map(radio_song).into())
+        });
+        let r = rig_offline_first(
+            FakeEngine::new(Duration::ZERO),
+            FakeSource::default(),
+            radio,
+            true,
+            Some(hook),
+        );
+        r.player.play_next(song("A", Some(200))).await.unwrap();
+        quiesce().await;
+        assert_eq!(suggested(&r), ["x", "saved1", "y"]);
+
+        broken.store(true, Ordering::SeqCst);
+        r.player.refresh_suggestions().await.unwrap();
+        // The radio's offline song first, then the other offline ones; never the seed.
+        assert_eq!(suggested(&r), ["saved1", "saved2"]);
+
+        broken.store(false, Ordering::SeqCst);
+        r.player.refresh_suggestions().await.unwrap();
+        assert_eq!(suggested(&r), ["x", "saved1", "y"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn suggestions_skip_queue_and_history() {
         let radio = FakeRadio::default();
         radio.set("B", ["B", "A", "h", "k"].map(radio_song).into());
@@ -3835,6 +3893,7 @@ mod tests {
                 history: History::new(Db::in_memory()),
                 enabled: false,
                 hidden: crate::hidden::Hidden::in_memory(),
+                offline_first: None,
             },
             Duration::from_secs(crossfade_secs),
             Repeat::Off,

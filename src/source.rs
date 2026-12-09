@@ -11,7 +11,7 @@ use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::loudness::{Leveled, Loudness};
@@ -58,6 +58,9 @@ pub struct YtDlpFfmpegSource {
     offline: Option<OfflineIndex>,
     /// Songs being prepared, each with a flag that turns true when done.
     in_flight: Arc<Mutex<HashMap<String, watch::Receiver<bool>>>>,
+    /// Told whether each song yt-dlp had to extract opened (`true`) or failed; `None`
+    /// tells no one. Offline copies and saved info are not reported.
+    outcomes: Option<mpsc::UnboundedSender<bool>>,
 }
 
 /// Longest the playback check may take.
@@ -141,12 +144,20 @@ impl YtDlpFfmpegSource {
             info_dir,
             offline: None,
             in_flight: Arc::default(),
+            outcomes: None,
         }
     }
 
     /// Plays songs found in `index` from their saved file.
     pub fn with_offline(mut self, index: OfflineIndex) -> Self {
         self.offline = Some(index);
+        self
+    }
+
+    /// Sends `true` or `false` to `outcomes` each time a song extracted by yt-dlp opens or
+    /// fails (after the retry with yt-dlp's default). An open cancelled midway sends nothing.
+    pub fn with_outcomes(mut self, outcomes: mpsc::UnboundedSender<bool>) -> Self {
+        self.outcomes = Some(outcomes);
         self
     }
 
@@ -585,8 +596,8 @@ impl YtDlpFfmpegSource {
             }
         }
         let clients = self.player_clients.as_deref();
-        let reader = match self.open_pipeline(video_id, start, clients).await {
-            Ok(reader) => reader,
+        let opened = match self.open_pipeline(video_id, start, clients).await {
+            Ok(reader) => Ok(reader),
             // These clients skip the default ones' wait for a pre-roll ad, but
             // YouTube may refuse them: retry once with yt-dlp's default.
             Err(e) if clients.is_some() => {
@@ -594,10 +605,14 @@ impl YtDlpFfmpegSource {
                     "{video_id}: failed with player_client={}: {e:#}; retrying with yt-dlp's default",
                     clients.unwrap_or_default()
                 );
-                self.open_pipeline(video_id, start, None).await?
+                self.open_pipeline(video_id, start, None).await
             }
-            Err(e) => return Err(e),
+            Err(e) => Err(e),
         };
+        if let Some(outcomes) = &self.outcomes {
+            let _ = outcomes.send(opened.is_ok());
+        }
+        let reader = opened?;
         self.sweep();
         Ok(reader)
     }
@@ -902,6 +917,45 @@ mod tests {
     async fn songs_without_a_copy_use_yt_dlp() {
         let s = fake().with_offline(OfflineIndex::default());
         assert!(pcm_len(&s, "other", Duration::ZERO).await > 0);
+    }
+
+    fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<bool>) -> Vec<bool> {
+        let mut got = Vec::new();
+        while let Ok(ok) = rx.try_recv() {
+            got.push(ok);
+        }
+        got
+    }
+
+    #[tokio::test]
+    async fn extraction_outcomes_are_reported() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let s = fake().with_outcomes(tx);
+        assert!(s.open("bad", Duration::ZERO).await.is_err());
+        plays(&s, "good", Duration::ZERO).await;
+        assert_eq!(drain(&mut rx), [false, true]);
+    }
+
+    #[tokio::test]
+    async fn a_retry_with_the_default_client_reports_once() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut s = fake().with_outcomes(tx);
+        s.player_clients = Some("visionos".into());
+        plays(&s, "noclient", Duration::ZERO).await;
+        assert!(s.open("bad", Duration::ZERO).await.is_err());
+        assert_eq!(drain(&mut rx), [true, false]);
+    }
+
+    #[tokio::test]
+    async fn offline_copies_report_nothing() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let index = OfflineIndex::default();
+        index.insert("saved", sine_file(), 1);
+        let s = source("/nonexistent/yt-dlp")
+            .with_offline(index)
+            .with_outcomes(tx);
+        plays(&s, "saved", Duration::ZERO).await;
+        assert!(drain(&mut rx).is_empty());
     }
 
     #[test]

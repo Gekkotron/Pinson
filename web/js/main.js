@@ -1,5 +1,5 @@
 // App shell: sidebar + player bar (laptop), bottom tabs + mini player (phone), routes,
-// reconnect banner, song-failed notices and the position ticker.
+// reconnect and broken-YouTube banners, song-failed notices and the position ticker.
 
 import { playlists } from './api.js';
 import { coverColor } from './color.js';
@@ -274,9 +274,13 @@ store.on('state', () => {
 });
 
 // ---------- banner, notices, shortcuts ----------
-store.on('connection', (on) => {
-  $('banner').hidden = on;
-});
+// While reconnecting, only the reconnect banner shows: the YouTube state may be stale.
+const paintBanners = () => {
+  $('banner').hidden = store.connected;
+  $('yt-banner').hidden = !(store.connected && store.youtubeBroken);
+};
+store.on('connection', paintBanners);
+store.on('youtube', paintBanners);
 store.on('notice', (msg) => {
   if (msg.type === 'songFailed') toast(`Skipped ${msg.title}: ${msg.reason}`, 4500);
   else if (msg.type === 'autoplayFailed') toast("Couldn't load autoplay suggestions");
