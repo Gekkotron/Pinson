@@ -5,6 +5,11 @@
 # `network_mode: host` puts Pinson on the host's network: it listens on the
 # host's port 8082, and 127.0.0.1 reaches nidoo-sound and the MQTT broker
 # when they run on the same host.
+#
+# A hung Pinson restarts too: it checks itself every 30 s and exits after 3
+# failures in a row (database lock or player not answering), and
+# `restart: unless-stopped` starts it again. `docker ps` shows its health from
+# the Dockerfile's HEALTHCHECK.
 
 services:
   pinson:

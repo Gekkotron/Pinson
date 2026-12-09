@@ -144,6 +144,7 @@ pub fn router(services: Services) -> Router {
             "/api/follows/{artist_id}",
             put(follow_put).delete(follow_delete),
         )
+        .route("/healthz", get(crate::healthz::healthz))
         .route("/api/health", get(health_get))
         .route("/api/health/check", post(health_check))
         .route("/api/health/yt-dlp/update", post(health_update))

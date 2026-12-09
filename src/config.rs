@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 use crate::output::{OutputChoice, OutputKind};
 
@@ -131,6 +131,16 @@ pub struct Config {
     /// Topic root for Pinson's state, commands and status.
     #[arg(long, env = "MUSIC_MQTT_ROOT", default_value = "pinson")]
     pub mqtt_root: String,
+    /// What to do instead of running the server.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Subcommand)]
+pub enum Command {
+    /// Asks the Pinson on --bind and --port for GET /healthz: exits 0 if it
+    /// answers 200, else 1. Docker's HEALTHCHECK runs it.
+    Healthcheck,
 }
 
 /// The loudness target in LUFS; `None` is off. An alias so that clap sees one
@@ -262,6 +272,14 @@ mod tests {
             .find(|a| a.get_id() == "mqtt_password")
             .expect("mqtt_password arg");
         assert!(arg.is_hide_env_values_set());
+    }
+
+    #[test]
+    fn healthcheck_is_a_subcommand_that_keeps_the_port_flag() {
+        let cfg = Config::try_parse_from(["pinson", "--port", "9000", "healthcheck"]).unwrap();
+        assert_eq!(cfg.command, Some(Command::Healthcheck));
+        assert_eq!(cfg.port, 9000);
+        assert_eq!(Config::try_parse_from(["pinson"]).unwrap().command, None);
     }
 
     #[test]

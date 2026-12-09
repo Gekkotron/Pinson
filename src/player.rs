@@ -252,6 +252,8 @@ enum Command {
     PlaySuggestion(String, oneshot::Sender<bool>),
     SetOutput(Box<dyn AudioEngine>, oneshot::Sender<()>),
     ReleaseOutput(oneshot::Sender<()>),
+    /// Answered at once: shows the actor is still taking commands.
+    Ping(oneshot::Sender<()>),
 }
 
 #[derive(Clone)]
@@ -373,6 +375,11 @@ impl PlayerHandle {
     /// before one was chosen, and the current song stays, paused.
     pub async fn release_output(&self) -> anyhow::Result<()> {
         self.ask(Command::ReleaseOutput).await
+    }
+    /// Answers once the player actor has taken a no-op command: a stuck
+    /// actor never answers (callers add a timeout), a stopped one errors.
+    pub async fn ping(&self) -> anyhow::Result<()> {
+        self.ask(Command::Ping).await
     }
     pub fn state(&self) -> PlayerState {
         self.state.borrow().clone()
@@ -880,6 +887,9 @@ impl Actor {
             }
             Command::ReleaseOutput(reply) => {
                 self.release_output(now);
+                let _ = reply.send(());
+            }
+            Command::Ping(reply) => {
                 let _ = reply.send(());
             }
         }
