@@ -1,0 +1,33 @@
+name: Dependency audit
+
+# Fails when a crate in Cargo.lock has a known vulnerability, is unsound,
+# unmaintained or yanked (RustSec advisory database). Runs when the
+# dependencies change, and every week because new advisories appear for
+# crates that have not changed. Ignored advisories are listed in deny.toml.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock, Cargo.toml, deny.toml, .github/workflows/audit.yml]
+  pull_request:
+    paths: [Cargo.lock, Cargo.toml, deny.toml, .github/workflows/audit.yml]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: Advisories (cargo deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
