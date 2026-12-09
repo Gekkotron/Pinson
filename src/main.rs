@@ -34,6 +34,7 @@ use pinson::player::{Autoplay, spawn_player};
 use pinson::playlists::Playlists;
 use pinson::radio::{RADIO_TTL, Radio, RadioCache};
 use pinson::search::YtmSearcher;
+use pinson::setup::{self, Checks, Severity, SystemProbe};
 use pinson::source::YtDlpFfmpegSource;
 use pinson::ytdlp::{PYPI_URL, YtDlp, YtDlpBin, managed_dir};
 
@@ -93,10 +94,18 @@ fn fresh_info_dir() -> Option<std::path::PathBuf> {
 }
 
 async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
+    tracing::info!("{}", cfg.summary());
+    // Before the database opens, so a bad setup stops here with one clear line.
+    let problems = setup::check(&Checks::from_config(&cfg), &SystemProbe).await;
+    for problem in problems.iter().filter(|p| p.severity == Severity::Warning) {
+        tracing::warn!("{}", problem.message);
+    }
+    if let Some(fatal) = problems.iter().find(|p| p.severity == Severity::Fatal) {
+        anyhow::bail!("{}", fatal.message);
+    }
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let db = Db::open(&cfg.db)?;
     let hidden = pinson::hidden::Hidden::open(db.clone())?;
-    tracing::info!("database: {}", cfg.db.display());
     let report = import_json_once(&db, &cfg.favorites_file, &cfg.playlists_file)?;
     if !report.already_done {
         if let Some(n) = report.favorites {
