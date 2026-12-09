@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use rusqlite::{Connection, Row, ToSql, TransactionBehavior};
 
+use crate::fuzzy::fold;
 use crate::song::Song;
 
 /// The public metadata columns of the song catalog.
@@ -168,6 +169,13 @@ CREATE TABLE search_history (
 );
 ";
 
+/// `songs.search_key`: title and artists passed through [`fold`], what the history search
+/// matches against. Kept by [`register_song`] and [`refresh_song`]; [`fill_search_keys`]
+/// fills the keys of older rows.
+const SCHEMA_V6: &str = "
+ALTER TABLE songs ADD COLUMN search_key TEXT;
+";
+
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
@@ -276,21 +284,41 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
         (3, SCHEMA_V3),
         (4, SCHEMA_V4),
         (5, SCHEMA_V5),
+        (6, SCHEMA_V6),
     ] {
         if version < target {
             tx.execute_batch(schema)?;
             tx.pragma_update(None, "user_version", target)?;
         }
     }
+    fill_search_keys(&tx)?;
     tx.commit()
+}
+
+/// What `songs.search_key` holds for a song.
+pub(crate) fn search_key(title: &str, artists: &str) -> String {
+    fold(&format!("{title} {artists}"))
+}
+
+/// Gives every song without a search key its key (rows from before schema v6).
+fn fill_search_keys(tx: &rusqlite::Transaction) -> rusqlite::Result<()> {
+    let missing: Vec<(i64, String, String)> = tx
+        .prepare("SELECT id, title, artists FROM songs WHERE search_key IS NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut update = tx.prepare("UPDATE songs SET search_key = ?2 WHERE id = ?1")?;
+    for (id, title, artists) in missing {
+        update.execute((id, search_key(&title, &artists)))?;
+    }
+    Ok(())
 }
 
 /// Finds the shared record or registers a YouTube song without changing any local reference.
 pub(crate) fn register_song(tx: &rusqlite::Transaction, song: &Song) -> rusqlite::Result<i64> {
     tx.execute(
-        "INSERT INTO songs (video_id, title, artists, album, duration_secs, artwork_url)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(video_id) DO NOTHING",
-        song_params(song),
+        "INSERT INTO songs (video_id, title, artists, album, duration_secs, artwork_url, search_key)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(video_id) DO NOTHING",
+        catalog_params(song, &search_key(&song.title, &song.artists)),
     )?;
     tx.query_row(
         "SELECT id FROM songs WHERE video_id = ?1",
@@ -302,13 +330,14 @@ pub(crate) fn register_song(tx: &rusqlite::Transaction, song: &Song) -> rusqlite
 /// Updates the public metadata supplied when a track is added to favorites.
 pub(crate) fn refresh_song(tx: &rusqlite::Transaction, song: &Song) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO songs (video_id, title, artists, album, duration_secs, artwork_url)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO songs (video_id, title, artists, album, duration_secs, artwork_url, search_key)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(video_id) DO UPDATE SET title = excluded.title, artists = excluded.artists,
+            search_key = excluded.search_key,
             album = COALESCE(excluded.album, songs.album),
             duration_secs = COALESCE(excluded.duration_secs, songs.duration_secs),
             artwork_url = COALESCE(excluded.artwork_url, songs.artwork_url)",
-        song_params(song),
+        catalog_params(song, &search_key(&song.title, &song.artists)),
     )?;
     Ok(())
 }
@@ -365,6 +394,12 @@ pub(crate) fn song_params(song: &Song) -> [&dyn ToSql; 6] {
     ]
 }
 
+/// [`song_params`] then the song's search key, for a `songs` row.
+fn catalog_params<'a>(song: &'a Song, key: &'a dyn ToSql) -> [&'a dyn ToSql; 7] {
+    let [a, b, c, d, e, f] = song_params(song);
+    [a, b, c, d, e, f, key]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,7 +435,7 @@ mod tests {
     fn open_creates_the_schema() {
         let dir = TempDir::new("schema");
         let db = Db::open(&dir.0.join("pinson.db")).unwrap();
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), 6);
         let tables: Vec<String> = db
             .with(|c| {
                 let mut stmt = c.prepare(
@@ -436,7 +471,7 @@ mod tests {
         drop(db);
         let db = Db::open(&path).unwrap();
         assert_eq!(db.setting("k").unwrap().as_deref(), Some("v"));
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), 6);
     }
 
     #[test]
@@ -450,7 +485,7 @@ mod tests {
             conn.pragma_update(None, "user_version", 1).unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), 6);
         assert!(
             db.with(|c| c.prepare("SELECT key FROM hidden_artists").map(|_| ()))
                 .is_ok()
@@ -471,7 +506,7 @@ mod tests {
                 .unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), 6);
         assert_eq!(db.setting("k").unwrap().as_deref(), Some("v"));
         let follows: i64 = db
             .with(|c| c.query_row("SELECT COUNT(*) FROM followed_artists", [], |r| r.get(0)))
@@ -563,7 +598,85 @@ mod tests {
         assert_eq!(favorites.list()[1], liked[1]);
         history.record(&liked[0]).unwrap();
         assert_eq!(history.page(None, None, 1).unwrap()[0].id, 21);
-        assert_eq!(user_version(&Db::open(&path).unwrap()), 5);
+        assert_eq!(user_version(&Db::open(&path).unwrap()), 6);
+    }
+
+    fn search_keys(db: &Db) -> Vec<(String, Option<String>)> {
+        db.with(|c| {
+            c.prepare("SELECT video_id, search_key FROM songs ORDER BY id")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn songs_keep_a_folded_search_key() {
+        let db = Db::in_memory();
+        let mut song = Song {
+            video_id: "a".into(),
+            title: "Crazy in Love".into(),
+            artists: "Beyoncé".into(),
+            album: None,
+            duration_secs: None,
+            artwork_url: None,
+        };
+        db.with(|c| {
+            let tx = c.transaction()?;
+            register_song(&tx, &song)?;
+            tx.commit()
+        })
+        .unwrap();
+        assert_eq!(
+            search_keys(&db),
+            [("a".into(), Some("crazy in love beyonce".into()))]
+        );
+        song.title = "Halo".into();
+        db.with(|c| {
+            let tx = c.transaction()?;
+            register_song(&tx, &song)?;
+            tx.commit()
+        })
+        .unwrap();
+        assert_eq!(
+            search_keys(&db)[0].1.as_deref(),
+            Some("crazy in love beyonce")
+        );
+        db.with(|c| {
+            let tx = c.transaction()?;
+            refresh_song(&tx, &song)?;
+            tx.commit()
+        })
+        .unwrap();
+        assert_eq!(search_keys(&db)[0].1.as_deref(), Some("halo beyonce"));
+    }
+
+    #[test]
+    fn a_v5_database_gets_search_keys_for_its_songs() {
+        let dir = TempDir::new("upgrade-v5");
+        let path = dir.0.join("pinson.db");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            for schema in [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5] {
+                conn.execute_batch(schema).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 5).unwrap();
+            conn.execute(
+                "INSERT INTO songs (video_id, title, artists) VALUES ('a', 'Été', 'Zaz'), ('b', 'X', 'Y')",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(user_version(&db), 6);
+        assert_eq!(
+            search_keys(&db),
+            [
+                ("a".into(), Some("ete zaz".into())),
+                ("b".into(), Some("x y".into()))
+            ]
+        );
     }
 
     #[test]
