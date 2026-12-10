@@ -43,7 +43,7 @@ Clients that are not browsers send no `Origin` and use the server's address, so 
 
 | Field | Type | Notes |
 |---|---|---|
-| `videoId` | string | Required. Never blank. |
+| `videoId` | string | Required. A YouTube video id: exactly 11 letters, digits, `-` or `_`. Anything else gets a 400. |
 | `title` | string | Required. |
 | `artists` | string | Required. Artist names as one display string. |
 | `album` | string or `null` | |
@@ -71,9 +71,9 @@ Nullable fields are sent as `null`, never omitted. When you POST a song, send th
   "positionMs": 42500,
   "positionRunning": true,
   "upcoming": [
-    { "id": 8, "song": { "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null } }
+    { "id": 8, "song": { "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null } }
   ],
-  "autoplay": { "enabled": true, "basedOn": { "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }, "songs": [] },
+  "autoplay": { "enabled": true, "basedOn": { "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }, "songs": [] },
   "sleep": { "remainingMs": 1380000 },
   "crossfadeSecs": 6,
   "crossfadeAvailable": true,
@@ -105,7 +105,7 @@ Idle: `current` is `null`, `status` is `"stopped"`, `positionMs` is `0`, `positi
 ```json
 {
   "enabled": true,
-  "basedOn": { "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null },
+  "basedOn": { "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null },
   "songs": [Song, ...]
 }
 ```
@@ -597,7 +597,7 @@ Response `200`: how many of each were added.
 | Status | Body | Cause |
 |---|---|---|
 | 400 | `{"error": "this is not a Pinson backup (...)"}` | The body is not JSON, or not a backup: wrong `format`, a missing field. |
-| 400 | `{"error": "<message>"}` | A newer `version` than this Pinson reads, a blank `videoId`, a bad playlist `id` or name, a repeated playlist `id`, or a `playedAt` that is not RFC 3339. |
+| 400 | `{"error": "<message>"}` | A newer `version` than this Pinson reads, a blank `videoId` or one that is not a YouTube video id, a bad playlist `id` or name, a repeated playlist `id`, or a `playedAt` that is not RFC 3339. |
 | 413 | `{"error": "the file is bigger than 64 MiB"}` | The body is too large. |
 | 500 | `{"error": "restoring failed: <message>"}` | The database could not be written. Part of the file may be in; restoring it again is safe. |
 
@@ -927,6 +927,7 @@ The server remembers answers for the last 200 songs, including "no lyrics". Fail
 | Status | Body | Cause |
 |---|---|---|
 | 400 | `{"error": "videoId is required"}` | `videoId`, `title` or `artists` is missing or blank (the message names the field). |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "durationSecs must be a whole number of seconds"}` | `durationSecs` is not a non-negative integer. An empty value counts as absent. |
 | 404 | `{"error": "no lyrics"}` | No source has lyrics for this song. |
 | 502 | `{"error": "lyrics failed: <message>"}` | LRCLIB or YouTube Music failed. |
@@ -1041,14 +1042,14 @@ Request:
 POST /api/autoplay/play
 Content-Type: application/json
 
-{"videoId": "abc123"}
+{"videoId": "abc123def45"}
 ```
 
 Response `204` (no body).
 
 | Status | Body | Cause |
 |---|---|---|
-| 400 | `{"error": "…"}` | Body missing or invalid, or `videoId` is blank. |
+| 400 | `{"error": "…"}` | Body missing or invalid, `videoId` blank or not a YouTube video id (11 letters, digits, `-` or `_`). |
 | 409 | `{"error": "that song is no longer suggested"}` | `videoId` is not in `autoplay.songs` right now. Nothing changed. |
 
 ### PUT /api/sleep
@@ -1095,7 +1096,7 @@ Content-Type: application/json
 ```
 
 ```json
-{ "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }
+{ "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }
 ```
 
 Response `200`:
@@ -1112,6 +1113,7 @@ Response `200`:
 | Status | Body | Cause |
 |---|---|---|
 | 400 | `{"error": "videoId must not be blank"}` | `videoId` is empty or spaces. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | Missing `videoId`, `title`, or `artists`; malformed JSON; or no `Content-Type: application/json`. |
 
 #### How Play next orders songs
@@ -1163,6 +1165,7 @@ Response `200`:
 | 400 | `{"error": "songs must hold 1 to 500 songs"}` | Empty list, or more than 500 songs. |
 | 400 | `{"error": "startIndex out of range"}` | `startIndex` is not less than the number of songs. |
 | 400 | `{"error": "videoId must not be blank"}` | A song has an empty `videoId`. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | A song's `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | Malformed JSON, missing fields, or no `Content-Type: application/json`. |
 
 ### POST /api/queue/add
@@ -1211,6 +1214,7 @@ Example, starting from `A` playing, with `X` added by Play next:
 |---|---|---|
 | 400 | `{"error": "songs must hold 1 to 500 songs"}` | Empty list, or more than 500 songs. |
 | 400 | `{"error": "videoId must not be blank"}` | A song has an empty `videoId`. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | A song's `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | `at` is missing or not `"next"`/`"end"`; malformed JSON; or no `Content-Type: application/json`. |
 
 ### DELETE /api/queue/{entryId}
@@ -1327,7 +1331,7 @@ Response `200`:
 
 ```json
 { "enabled": true, "saved": 312, "total": 540, "bytes": 1234567890, "limitBytes": 21474836480,
-  "full": false, "downloading": { "videoId": "abc123", "title": "Around the World", "artist": "Daft Punk" }, "failed": 3 }
+  "full": false, "downloading": { "videoId": "abc123def45", "title": "Around the World", "artist": "Daft Punk" }, "failed": 3 }
 ```
 
 | Field | Type | Meaning |
@@ -1387,7 +1391,7 @@ Content-Type: application/json
 ```
 
 ```json
-{ "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }
+{ "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }
 ```
 
 Response `204` (no body).
@@ -1395,6 +1399,7 @@ Response `204` (no body).
 | Status | Body | Cause |
 |---|---|---|
 | 400 | `{"error": "videoId must not be blank"}` | `videoId` in the path or the body is empty or spaces. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | `videoId` in the path or the body is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "videoId in the body must match the one in the path"}` | The body's `videoId` differs from the path's. |
 | 400 | `{"error": "<JSON parser message>"}` | Missing `videoId`, `title`, or `artists`; malformed JSON; or no `Content-Type: application/json`. |
 
@@ -1453,7 +1458,7 @@ Response `200`:
 ```json
 {
   "songs": [
-    { "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": 429, "artworkUrl": null, "hiddenAt": "2026-11-23T09:15:00Z" }
+    { "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": 429, "artworkUrl": null, "hiddenAt": "2026-11-23T09:15:00Z" }
   ],
   "artists": [
     { "name": "Daft Punk", "hiddenAt": "2026-11-23T09:16:00Z" }
@@ -1481,7 +1486,7 @@ Content-Type: application/json
 ```
 
 ```json
-{ "song": { "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null } }
+{ "song": { "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null } }
 ```
 
 Response `200`:
@@ -1497,6 +1502,7 @@ Response `200`:
 | Status | Body | Cause |
 |---|---|---|
 | 400 | `{"error": "videoId must not be blank"}` | The song's `videoId` is empty or spaces. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | The song's `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | Missing `song`, `videoId`, `title` or `artists`; malformed JSON; or no `Content-Type: application/json`. |
 
 ### POST /api/hidden/artists
@@ -1589,6 +1595,7 @@ Response `201`: the Playlist.
 | 400 | `{"error": "name must not contain control characters"}` | The name has a control character. |
 | 400 | `{"error": "songs must hold 1 to 500 songs"}` | `songs` is given and holds more than 500 songs. |
 | 400 | `{"error": "videoId must not be blank"}` | A song has a blank `videoId`. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | A song's `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | Missing `name`; malformed JSON; or no `Content-Type: application/json`. |
 
 ### GET /api/playlists/{id}
@@ -1676,6 +1683,7 @@ Response `200`:
 |---|---|---|
 | 400 | `{"error": "songs must hold 1 to 500 songs"}` | `songs` is empty or holds more than 500 songs. |
 | 400 | `{"error": "videoId must not be blank"}` | A song has a blank `videoId`. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | A song's `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | Missing `songs`; malformed JSON; or no `Content-Type: application/json`. |
 | 404 | `{"error": "no playlist k3Jd9sLq0Z"}` | No such playlist. |
 
@@ -2102,7 +2110,7 @@ The server sends text frames. Each frame is a JSON object with a `type` field. C
 
 Example `state` message: `{"type": "state", "current": {...}, "status": "playing", "positionMs": 42500, "positionRunning": true, "upcoming": [], "autoplay": {"enabled": true, "basedOn": null, "songs": []}, "sleep": null, "version": 12}`.
 
-Example `favorites` message: `{"type": "favorites", "songs": [{"videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null, "local": true}]}`.
+Example `favorites` message: `{"type": "favorites", "songs": [{"videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null, "local": true}]}`.
 
 Example `playlists` message: `{"type": "playlists", "playlists": [{"id": "k3Jd9sLq0Z", "name": "Party", "songCount": 12, "artworkUrls": [], "updatedAt": "2026-11-05T18:30:00.123456789+00:00"}]}`.
 

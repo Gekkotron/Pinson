@@ -13,10 +13,11 @@ use id3::frame::{
 use id3::{Tag, TagLike, Version};
 use tokio::process::Command;
 
-use super::{Downloader, valid_video_id};
+use super::Downloader;
 use crate::artwork::{Artwork, ArtworkProxy};
 use crate::lyrics::{Lyrics, LyricsQuery, LyricsService};
 use crate::song::Song;
+use crate::song::valid_video_id;
 use crate::source::YtDlpFfmpegSource;
 
 const VIDEO_ID_OWNER: &str = "https://music.youtube.com/";

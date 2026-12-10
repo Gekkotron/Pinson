@@ -13,6 +13,19 @@ pub struct Song {
     pub artwork_url: Option<String>,
 }
 
+/// Length of a YouTube (and YouTube Music) video id.
+pub const VIDEO_ID_LEN: usize = 11;
+
+/// Whether `id` has the shape of a YouTube video id: exactly 11 letters,
+/// digits, `-` or `_`. Ids become part of a yt-dlp URL and of file names,
+/// so anything else (`&`, `#`, `/`, spaces, long strings) is refused.
+pub fn valid_video_id(id: &str) -> bool {
+    id.len() == VIDEO_ID_LEN
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// Parses "m:ss" or "h:mm:ss" into seconds.
 pub fn parse_duration(s: &str) -> Option<u32> {
     let parts: Vec<&str> = s.trim().split(':').collect();
@@ -30,6 +43,29 @@ pub fn parse_duration(s: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_ids_have_youtubes_shape() {
+        for ok in ["FGBhQbmPwH8", "dQw4w9WgXcQ", "a-b_c-d_e-f", "00000000000"] {
+            assert!(valid_video_id(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "abc",
+            "FGBhQbmPwH",
+            "FGBhQbmPwH8x",
+            "FGBhQbmP&H8",
+            "FGBhQbmP#H8",
+            "FGBhQbm/wH8",
+            "FGBhQb mPwH",
+            "x&list=PLab",
+            "../../etc/p",
+            "FGBhQbmPwHé",
+        ] {
+            assert!(!valid_video_id(bad), "{bad:?}");
+        }
+        assert!(!valid_video_id(&"a".repeat(5000)));
+    }
 
     #[test]
     fn parse_duration_minutes() {

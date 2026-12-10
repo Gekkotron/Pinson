@@ -9,7 +9,7 @@ use rand::seq::SliceRandom;
 use crate::player::Status;
 use crate::playlists::PlaylistError;
 use crate::queue::AddAt;
-use crate::song::Song;
+use crate::song::{Song, valid_video_id};
 use crate::stats::Period;
 
 use super::Ctx;
@@ -261,8 +261,9 @@ fn moved_state(ctx: &Ctx, moved: bool) -> ToolResult {
     }
 }
 
-/// Reads `songIds` (1..=MAX_SONG_IDS strings) and resolves them. Any unknown id fails
-/// the whole call, so nothing is changed by a half-known list.
+/// Reads `songIds` (1..=MAX_SONG_IDS strings) and resolves them. Any id that is not a
+/// YouTube video id, or is unknown, fails the whole call, so nothing is changed by a
+/// half-known list.
 async fn songs_arg(ctx: &Ctx, args: &Map<String, Value>) -> Result<Vec<Song>, ToolError> {
     let bad = || {
         err(format!(
@@ -278,6 +279,12 @@ async fn songs_arg(ctx: &Ctx, args: &Map<String, Value>) -> Result<Vec<Song>, To
         .map(|v| v.as_str().map(str::to_owned))
         .collect::<Option<Vec<String>>>()
         .ok_or_else(bad)?;
+    if let Some(odd) = ids.iter().find(|id| !valid_video_id(id)) {
+        let shown: String = odd.chars().take(20).collect();
+        return Err(err(format!(
+            "{shown:?} is not a song ID (11 letters, digits, - or _). Take IDs from search_songs or recent_plays; nothing was changed."
+        )));
+    }
     match resolve(ctx, &ids).await? {
         Ok(songs) => Ok(songs),
         Err(UnknownSongs(unknown)) => Err(err(format!(
