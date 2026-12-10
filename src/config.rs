@@ -107,7 +107,7 @@ pub struct Config {
     /// UPnP/DLNA renderer to play on: its name, its UDN or its description URL. Unset: pick one in the web app.
     #[arg(long, env = "MUSIC_UPNP")]
     pub upnp: Option<String>,
-    /// AirPlay 1 (RAOP) speaker to play on: its name, its id or `host[:port]` (port 5000 by default). Unset: pick one in the web app.
+    /// AirPlay speaker to play on: its name, its id or `host[:port]` (a bare host is tried on 7000, then 5000). Unset: pick one in the web app.
     #[arg(long, env = "MUSIC_AIRPLAY")]
     pub airplay: Option<String>,
     /// Delay from a written byte to an AirPlay speaker's output, in ms (500 to 5000).

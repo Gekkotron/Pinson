@@ -609,7 +609,7 @@ Versions, the last playback check, the yt-dlp update state, disk use and the rec
 
 ```json
 {
-  "pinson": { "version": "0.1.0", "startedAt": "2026-11-23T09:00:00Z", "uptimeSecs": 3600 },
+  "pinson": { "version": "0.1.0", "sha": "ffd9ba3", "build": "ffd9ba3.828ca064", "startedAt": "2026-11-23T09:00:00Z", "uptimeSecs": 3600 },
   "ytDlp": {
     "path": "/data/yt-dlp/bin/yt-dlp",
     "version": "2026.11.20",
@@ -638,6 +638,7 @@ Versions, the last playback check, the yt-dlp update state, disk use and the rec
 }
 ```
 
+- `pinson.sha` is the short git commit Pinson was built from, or `"dev"` when the build had none (no `.git`, or a Docker build without `GIT_SHA`). `pinson.build` is the build id: the commit plus a hash of the web files, so it also changes when a `dev` build's web page changed.
 - `ytDlp.version` and `latest` are `null` when unknown (yt-dlp can't run, or PyPI can't be reached). `latest` comes from PyPI, cached for 6 hours. `managed` is true when Pinson runs its own updated copy instead of the configured `MUSIC_YT_DLP`.
 - `ytDlp.update` is one of `{"state":"idle"}`, `{"state":"running","startedAt"}`, `{"state":"done","version","at","switched"}` or `{"state":"failed","error","at","log":[...]}`. `log` holds the last 20 lines of the venv and pip output.
 - `tools` lists ffmpeg and deno; `version` is `null` when the tool isn't found. `output` is `null` when no output is chosen.
@@ -1764,7 +1765,7 @@ The other kinds:
 | `stream` | Stream URL | "Open /stream.mp3 in VLC or a browser. The progress bar is approximate." | no | `needsAddress` false. Current id `stream`. Listen at [`GET /stream.mp3`](#get-streammp3). |
 | `chromecast` | the device's name | "The Cast device fetches the music from Pinson, so keep both on the same network." | yes: one speaker, `cast` | One `available` entry per device found by mDNS, with `needsAddress` false, `id` `chromecast:<cast id>` and `address` the Cast id. Current id `chromecast:<address>`, where `address` is what was picked: a Cast id, `host:port`, or a device name not found on the network yet (`chromecast:Living Room`). The entries change as devices appear and disappear, and the server sends the new `available` over the [WebSocket](#websocket) like other output updates. See [`GET /api/cast/stream/{generation}`](#get-apicaststreamgeneration). |
 | `upnp` | the renderer's name | "The renderer fetches the music from Pinson, so keep both on the same network." | yes: one speaker, `upnp` | One `available` entry per renderer found by SSDP, with `needsAddress` false, `note` "Sonos", else the model name, else "DLNA renderer", `id` `upnp:<udn>` and `address` the UDN (without `uuid:`). Current id `upnp:<address>`, where `address` is what was picked: a UDN, a description URL, or a name not found on the network yet (`upnp:Living Room`). The entries change as renderers appear and disappear, and the server sends the new `available` over the [WebSocket](#websocket). See [`GET /api/upnp/stream/{generation}/song.mp3`](#get-apiupnpstreamgenerationsongmp3). |
-| `airplay` | the speaker's name | "AirPlay 1 only: speakers that need AirPlay 2 pairing, such as HomePods, won't play." | yes: one speaker, `airplay` | One `available` entry per AirPlay 1 speaker found by mDNS, with `needsAddress` false, `note` the model name, else "AirPlay speaker", `id` `airplay:<id>` and `address` the speaker's id (its MAC address, such as `0A1B2C3D4E5F`). Speakers protected by a password are not listed. AirPlay 2-only speakers may be listed but won't play: Pinson pauses and logs why (they need pairing). Current id `airplay:<address>`, where `address` is what was picked: a speaker id, `host:port`, or a name not found on the network yet (`airplay:Kitchen`). The entries change as speakers appear and disappear, and the server sends the new `available` over the [WebSocket](#websocket). Pause, skip and seek are heard after about `--airplay-latency-ms` (2 s by default). |
+| `airplay` | the speaker's name | "AirPlay: devices that ask for a code, such as an Apple TV, aren't supported yet." | yes: one speaker, `airplay` | One `available` entry per AirPlay speaker found by mDNS (AirPlay 2 and AirPlay 1 records of the same speaker are merged into one), with `needsAddress` false, `note` the model name, else "AirPlay speaker", `id` `airplay:<id>` and `address` the speaker's id (its MAC address, such as `0A1B2C3D4E5F`). Speakers protected by a password are not listed, and neither are devices that ask for a code, such as an Apple TV. Current id `airplay:<address>`, where `address` is what was picked: a speaker id, `host:port`, or a name not found on the network yet (`airplay:Kitchen`). The entries change as speakers appear and disappear, and the server sends the new `available` over the [WebSocket](#websocket). Pause, skip and seek are heard after about `--airplay-latency-ms` (2 s by default). |
 | `local` | This computer | none | yes: one speaker, `local` | `needsAddress` false. Listed only when the server has a usable sound card. Current id `local`. |
 
 ### PUT /api/output
@@ -1807,7 +1808,7 @@ Errors:
 
 List the approved Nidoo speakers with their volume and mute state. Only available when the current output has speaker control: Nidoo, Snapcast, Chromecast, UPnP, AirPlay or This computer. With no output chosen, or another output, it answers `404`.
 
-For Snapcast, the list is the snapserver clients: `id` is the Snapcast client id, and `name` is the client's configured name, or its host name when none is set. `connected` is the client's connection state. For This computer, the list is one speaker, `{"id": "local", "name": "<sound card name>", ...}` (the name of the default output device, as the sound system reports it), whose volume is a software volume kept until restart. For Chromecast, the list is one speaker, `{"id": "cast", "name": "<device name>", ...}`, whose volume and mute are the device's own. For UPnP, the list is one speaker, `{"id": "upnp", "name": "<renderer name>", ...}`, whose volume and mute are the renderer's: `volume` is the renderer's RenderingControl `Volume`, read as a linear 0 to 100 (not scaled to the device's own range). Pinson reads it again every 5 seconds, so a change made with the device's remote shows up; when a read fails, the last known value stays. For AirPlay, the list is one speaker, `{"id": "airplay", "name": "<speaker name>", ...}`. AirPlay 1 speakers don't report their volume, so `volume` and `muted` are the ones Pinson last sent: Pinson sends 50 when it connects to the speaker, and the level is reset to 50 each time the output is selected again.
+For Snapcast, the list is the snapserver clients: `id` is the Snapcast client id, and `name` is the client's configured name, or its host name when none is set. `connected` is the client's connection state. For This computer, the list is one speaker, `{"id": "local", "name": "<sound card name>", ...}` (the name of the default output device, as the sound system reports it), whose volume is a software volume kept until restart. For Chromecast, the list is one speaker, `{"id": "cast", "name": "<device name>", ...}`, whose volume and mute are the device's own. For UPnP, the list is one speaker, `{"id": "upnp", "name": "<renderer name>", ...}`, whose volume and mute are the renderer's: `volume` is the renderer's RenderingControl `Volume`, read as a linear 0 to 100 (not scaled to the device's own range). Pinson reads it again every 5 seconds, so a change made with the device's remote shows up; when a read fails, the last known value stays. For AirPlay, the list is one speaker, `{"id": "airplay", "name": "<speaker name>", ...}`. AirPlay speakers don't report their volume, so `volume` and `muted` are the ones Pinson last sent: Pinson sends 50 when it connects to the speaker, and the level is reset to 50 each time the output is selected again.
 
 Request:
 
@@ -2081,7 +2082,7 @@ The server sends text frames. Each frame is a JSON object with a `type` field. C
 
 | `type` | When | Shape |
 |---|---|---|
-| `state` | First on connect, then after every change | `{"type": "state", ...StateView fields}`. The first message also includes `localVideoIds`, the IDs of all songs with a local copy. |
+| `state` | First on connect, then after every change | `{"type": "state", ...StateView fields}`. The first message also includes `localVideoIds`, the IDs of all songs with a local copy, and `build`, the server build: `{"version": "0.1.0", "sha": "ffd9ba3", "id": "ffd9ba3.828ca064"}` (same values as `GET /api/health`). |
 | `favorites` | Right after the first `state`, then after every change to the favorites | `{"type": "favorites", "songs": [Song, ...]}`, newest added first |
 | `playlists` | Right after the first `favorites`, then after every change to any playlist | `{"type": "playlists", "playlists": [PlaylistSummary, ...]}`, most recently updated first |
 | `output` | Right after the first `playlists`, then after every change to the output (a switch, or `reachable` changing) | `{"type": "output", ...GET /api/output body}` |
@@ -2111,6 +2112,7 @@ Rules:
 
 - **State messages are snapshots.** Replace your whole state with each one. Do not merge.
 - **Use `version` to drop old data.** Ignore any state whose `version` is not greater than the one you hold. Under bursts of changes the server may skip versions. That is safe because every message is complete. Versions restart at 0 when the server restarts, so always accept the first message after a (re)connect, whatever its version.
+- **Watch `build.id` to notice an update.** Keep the id of the first `state` after the page loads. If a later connection's first `state` has another id, the server was updated and the page may run old code: the web app offers Reload.
 - **Favorites messages are snapshots too.** Replace your whole favorites list with each one. They carry no `version`; the latest message wins.
 - **Playlists messages are snapshots too.** Replace your whole playlist list with each one. They hold summaries only, so fetch `GET /api/playlists/{id}` for the songs. The latest message wins.
 - **Output messages are snapshots too.** Replace your whole output view with each one. The latest message wins.

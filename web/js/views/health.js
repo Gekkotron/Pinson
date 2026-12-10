@@ -3,6 +3,7 @@
 
 import { BACKUP_URL, health, healthCheck, restoreBackup, updateYtDlp } from '../api.js';
 import { restoreSummary } from '../backup-format.js';
+import { formatVersion } from '../build-check.js';
 import { formatUptime, isNewer, relativeTime, storageRows } from '../health-format.js';
 import { icon } from '../icons.js';
 import { connectInfo } from '../mcp-connect.js';
@@ -166,7 +167,7 @@ export function renderHealth(el) {
     const out = data.output;
     return card(
       'Server',
-      row('Pinson', p.version),
+      row('Pinson', formatVersion(p)),
       row('Started', when(p.startedAt)),
       row('Uptime', formatUptime(p.uptimeSecs)),
       row('Output', out && out.name ? out.name : 'None chosen'),

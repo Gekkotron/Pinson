@@ -17,6 +17,31 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  lint:
+    name: Rust (fmt + clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # cpal (local-audio, a default feature) needs ALSA headers to build.
+      - name: Install ALSA headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo clippy without local-audio
+        run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
+
   rust:
     name: Rust (cargo test)
     runs-on: ubuntu-latest

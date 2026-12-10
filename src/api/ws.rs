@@ -53,6 +53,7 @@ fn state_message(state: &PlayerState, offline: &Offline, initial: bool) -> Messa
     value["type"] = "state".into();
     if initial {
         value["localVideoIds"] = json!(offline.local_video_ids());
+        value["build"] = json!(crate::build_info::info());
     }
     Message::Text(value.to_string().into())
 }

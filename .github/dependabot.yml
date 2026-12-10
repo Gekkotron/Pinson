@@ -1,0 +1,23 @@
+version: 2
+updates:
+  # Rust crates (Cargo.toml / Cargo.lock). Minor and patch bumps come in one
+  # weekly PR; a major bump gets its own PR.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+
+  # Actions used in .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]

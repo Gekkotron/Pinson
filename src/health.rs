@@ -59,6 +59,10 @@ pub struct OutputSummary {
 #[serde(rename_all = "camelCase")]
 struct PinsonInfo {
     version: &'static str,
+    /// Short git commit of the running build, or "dev".
+    sha: &'static str,
+    /// See `build_info::build_id`.
+    build: &'static str,
     started_at: String,
     uptime_secs: u64,
 }
@@ -255,7 +259,9 @@ impl Health {
         );
         Report {
             pinson: PinsonInfo {
-                version: env!("CARGO_PKG_VERSION"),
+                version: crate::build_info::version(),
+                sha: crate::build_info::sha(),
+                build: crate::build_info::build_id(),
                 started_at: self
                     .inner
                     .started_at

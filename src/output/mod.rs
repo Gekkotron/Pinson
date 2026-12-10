@@ -59,7 +59,7 @@ pub enum OutputKind {
     Chromecast,
     /// A UPnP/DLNA media renderer (Sonos included) on the network.
     Upnp,
-    /// An AirPlay 1 (RAOP) speaker on the network.
+    /// An AirPlay speaker on the network.
     Airplay,
     /// Log engine calls only (no sound).
     Log,
@@ -149,7 +149,7 @@ pub(crate) const UPNP_HINT: &str =
     "The renderer fetches the music from Pinson, so keep both on the same network.";
 
 pub(crate) const AIRPLAY_HINT: &str =
-    "AirPlay 1 only: speakers that need AirPlay 2 pairing, such as HomePods, won't play.";
+    "AirPlay: devices that ask for a code, such as an Apple TV, aren't supported yet.";
 
 pub(crate) const STREAM_HINT: &str =
     "Open /stream.mp3 in VLC or a browser. The progress bar is approximate.";
@@ -303,7 +303,6 @@ const UPNP_EXPECTED: &str = "expected a UPnP renderer: its name, UDN or descript
 const UPNP_NAME_MAX: usize = 64;
 const AIRPLAY_EXPECTED: &str = "expected an AirPlay speaker: its name, id or host:port";
 const AIRPLAY_NAME_MAX: usize = 64;
-const AIRPLAY_PORT: u16 = 5000;
 
 /// A host written without a port: an IP address or a dotted name without spaces.
 fn bare_host(s: &str) -> bool {
@@ -445,10 +444,9 @@ impl DefaultOutputs {
         // the first mDNS round; it is the label unless the choice has one.
         let (address, discovered_name, typed_name) = if let Some(d) = self.discovery.airplay(raw) {
             (d.id, Some(d.name), None)
-        } else if validate_host_port(raw).is_ok() {
+        } else if validate_host_port(raw).is_ok() || bare_host(raw) {
+            // A bare host stays bare: the connector picks the port.
             (raw.to_string(), None, None)
-        } else if bare_host(raw) {
-            (format!("{raw}:{AIRPLAY_PORT}"), None, None)
         } else if raw.chars().count() <= AIRPLAY_NAME_MAX {
             (raw.to_string(), None, Some(raw))
         } else {
@@ -1676,7 +1674,9 @@ mod tests {
             id: id.into(),
             name: name.into(),
             model: model.map(Into::into),
-            addr: "10.0.0.6:7000".parse().unwrap(),
+            ip: "10.0.0.6".parse().unwrap(),
+            raop_port: Some(7000),
+            ap2_port: None,
             encrypt: false,
         }
     }
@@ -1692,7 +1692,7 @@ mod tests {
         assert_eq!(r.address.as_deref(), Some("10.0.0.7:7000"));
         assert_eq!(r.name.as_deref(), Some("AirPlay speaker"));
         let r = o.resolve(airplay_choice(Some("10.0.0.7"))).unwrap();
-        assert_eq!(r.address.as_deref(), Some("10.0.0.7:5000"));
+        assert_eq!(r.address.as_deref(), Some("10.0.0.7"));
         let r = o.resolve(airplay_choice(Some("  Kitchen "))).unwrap();
         assert_eq!(r.address.as_deref(), Some("Kitchen"));
         assert_eq!(r.name.as_deref(), Some("Kitchen"));
@@ -1732,6 +1732,31 @@ mod tests {
             assert_eq!(r.address.as_deref(), Some("0A1B2C3D4E5F"), "{key}");
             assert_eq!(r.name.as_deref(), Some("Study"), "{key}");
         }
+    }
+
+    #[tokio::test]
+    async fn saved_airplay_mac_id_still_resolves() {
+        // A choice saved before AirPlay 2 holds the speaker's MAC id; the merged row keeps it.
+        let (discovery, tx) = Discovery::manual();
+        let mut dev = airplay_device("0A1B2C3D4E5F", "HomePod", Some("AudioAccessory5,1"));
+        dev.ap2_port = Some(7000);
+        tx.send(Found {
+            airplay: vec![dev],
+            ..Found::default()
+        })
+        .unwrap();
+        let o = DefaultOutputs {
+            discovery,
+            ..outputs()
+        };
+        let r = o
+            .resolve(OutputChoice {
+                name: Some("Old label".into()),
+                ..airplay_choice(Some("0A1B2C3D4E5F"))
+            })
+            .unwrap();
+        assert_eq!(r.address.as_deref(), Some("0A1B2C3D4E5F"));
+        assert_eq!(r.name.as_deref(), Some("HomePod"));
     }
 
     #[tokio::test]

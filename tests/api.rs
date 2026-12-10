@@ -1095,6 +1095,15 @@ async fn ws_sends_state_on_connect_and_on_change() {
     let first = next_json(&mut ws).await;
     assert_eq!(first["type"], "state");
     assert_eq!(first["status"], "stopped");
+    // The first state names the server build, so a tab can tell it was updated.
+    assert_eq!(
+        first["build"],
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "sha": pinson::build_info::sha(),
+            "id": pinson::build_info::build_id(),
+        })
+    );
     let v0 = first["version"].as_u64().unwrap();
     assert_eq!(next_json(&mut ws).await["type"], "favorites");
     assert_eq!(next_json(&mut ws).await["type"], "playlists");
@@ -1111,6 +1120,10 @@ async fn ws_sends_state_on_connect_and_on_change() {
     assert_eq!(second["type"], "state");
     assert!(second["version"].as_u64().unwrap() > v0);
     assert_eq!(second["current"]["song"]["videoId"], "a");
+    assert!(
+        second.get("build").is_none(),
+        "only the first state names the build"
+    );
 }
 
 async fn get_raw(app: Router, uri: &str) -> (StatusCode, String, String) {
@@ -4754,6 +4767,9 @@ async fn health_reports_the_documented_shape() {
     assert_eq!(status, StatusCode::OK);
     println!("{body:#}");
     assert_eq!(body["pinson"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["pinson"]["sha"], pinson::build_info::sha());
+    assert_eq!(body["pinson"]["build"], pinson::build_info::build_id());
+    assert!(!body["pinson"]["sha"].as_str().unwrap().is_empty());
     assert!(body["pinson"]["startedAt"].as_str().unwrap().ends_with('Z'));
     assert!(body["pinson"]["uptimeSecs"].is_u64());
     assert_eq!(body["ytDlp"]["update"], json!({"state": "idle"}));

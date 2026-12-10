@@ -1,6 +1,7 @@
 // Live server state from the WebSocket (`/api/ws`). The socket is the source of truth:
 // every `state`, `favorites` and `playlists` message is a full snapshot.
 
+import { buildWatcher } from './build-check.js';
 import { sleepEndsAt } from './sleep-timer.js';
 
 const NO_AUTOPLAY = Object.freeze({ enabled: false, basedOn: null, songs: [] });
@@ -36,7 +37,7 @@ export const store = {
   /** `{error, since}` while YouTube playback is broken, else null (see the `youtube` message). */
   youtubeBroken: null,
 
-  /** Subscribe to "state" | "favorites" | "playlists" | "offline" | "output" | "notice" | "connection" | "device" | "youtube". Returns an unsubscribe function. */
+  /** Subscribe to "state" | "favorites" | "playlists" | "offline" | "output" | "notice" | "connection" | "device" | "youtube" | "updated". Returns an unsubscribe function. */
   on(event, fn) {
     if (!listeners.has(event)) listeners.set(event, new Set());
     listeners.get(event).add(fn);
@@ -101,6 +102,7 @@ let firstAfterConnect = true;
 let started = false;
 let socket = null;
 let buildHello = null;
+const buildChanged = buildWatcher();
 
 /** Registers the builder of the `hello` message sent first on every (re)connect. */
 export function setHello(fn) {
@@ -140,6 +142,8 @@ function open() {
     }
     if (msg.type === 'state') {
       if (Array.isArray(msg.localVideoIds)) applyOffline(msg.localVideoIds);
+      // Only the first state after a connect has `build`: a new id means the server was updated.
+      if (msg.build && buildChanged(msg.build)) emit('updated', msg.build);
       applyState(msg);
     } else if (msg.type === 'offline' && Array.isArray(msg.localVideoIds)) {
       applyOffline(msg.localVideoIds);
