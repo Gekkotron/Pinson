@@ -12,6 +12,7 @@ use tokio::sync::watch;
 
 use crate::errlog::{ErrorLog, LogEntry};
 use crate::history::History;
+use crate::snapshots::{DatabaseView, Snapshots};
 use crate::source::YtDlpFfmpegSource;
 use crate::ytdlp::{UpdateState, YtDlp, tool_version};
 
@@ -92,6 +93,8 @@ pub struct Report {
     check: Option<CheckResult>,
     /// Set while YouTube playback is broken.
     broken: Option<Broken>,
+    /// The startup check of `pinson.db` and its nightly copies; `null` before the check.
+    database: Option<DatabaseView>,
     problems: Vec<LogEntry>,
 }
 
@@ -106,6 +109,7 @@ struct Inner {
     last_check: Mutex<Option<CheckResult>>,
     broken: watch::Sender<Option<Broken>>,
     tools: Mutex<HashMap<&'static str, (Instant, Option<String>)>>,
+    database: Mutex<Option<(Snapshots, Option<String>)>>,
 }
 
 /// Shared state behind the Health page. Cheap to clone.
@@ -135,6 +139,7 @@ impl Health {
                 last_check: Mutex::new(None),
                 broken: watch::Sender::new(None),
                 tools: Mutex::default(),
+                database: Mutex::default(),
             }),
         }
     }
@@ -182,6 +187,19 @@ impl Health {
     /// again when one passes.
     pub fn subscribe_broken(&self) -> watch::Receiver<Option<Broken>> {
         self.inner.broken.subscribe()
+    }
+
+    /// Records the startup check of the database: `problem` is what `PRAGMA quick_check`
+    /// found, `None` when the file is fine.
+    pub fn set_database(&self, snapshots: Snapshots, problem: Option<String>) {
+        *self.inner.database.lock().unwrap() = Some((snapshots, problem));
+    }
+
+    /// The database part of the page (the newest copy is looked up now), `None` before
+    /// the startup check.
+    pub fn database(&self) -> Option<DatabaseView> {
+        let recorded = self.inner.database.lock().unwrap().clone();
+        recorded.map(|(snapshots, problem)| snapshots.view(problem))
     }
 
     /// Resolves one song (the newest play, else a fallback) without downloading it, and
@@ -276,6 +294,7 @@ impl Health {
             output,
             check: self.inner.last_check.lock().unwrap().clone(),
             broken: self.broken(),
+            database: self.database(),
             problems: self.inner.errors.entries(),
         }
     }

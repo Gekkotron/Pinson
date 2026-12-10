@@ -119,6 +119,17 @@ The flag applies only to the address you type.
 
 Your data lives in `pinson.db`. An existing `favorites.json` or `playlists.json` is imported on the first start. The Health page's Backup card downloads your favorites, playlists and play history as one JSON file. Restoring that file on any Pinson adds what is missing and never removes anything.
 
+**Nightly copies.** Once a day Pinson writes a full copy of `pinson.db` to `backups/pinson-YYYYMMDD.db` next to it (`data/backups/` with Docker) and keeps the last 7. `MUSIC_BACKUP_KEEP` changes how many; `0` turns them off. At startup Pinson checks `pinson.db` with SQLite's `PRAGMA quick_check`. If the file is damaged, the Health page shows it in its Database card with the day of the newest copy, the error log has it too, and nightly copies stop until the check passes, so a damaged file never pushes the good copies out.
+
+**Restore from a nightly copy.** Everything since the copy was written is lost. If Pinson still runs, first download a backup from the Health page's Backup card, then restore that file once the copy is back: it adds what is missing. Stop Pinson (`docker compose stop pinson` with Docker). Then, in the folder that holds `pinson.db` (`data/` with Docker):
+
+```sh
+mkdir -p damaged && mv pinson.db pinson.db-wal pinson.db-shm damaged/ 2>/dev/null
+cp backups/pinson-20261209.db pinson.db   # pick the day you want
+```
+
+Start Pinson again. Moving `pinson.db-wal` and `pinson.db-shm` away matters: they belong to the old file, and SQLite could apply them to the copy.
+
 **Autoplay.** Suggestions come from the YouTube Music radio of the last song in the queue (the playing song if nothing is queued). Songs already queued or played recently are left out. When the queue ends, the first suggestion plays. The Autoplay switch in Up next turns this on or off; the choice is stored in `pinson.db`. It is on by default.
 
 **Crossfade.** The Crossfade row in Up next sets how long one song blends into the next: Off, 3, 6 or 12 s. It is 6 s by default and is stored in `pinson.db`. Chromecast, UPnP and browser outputs play songs without crossfade, so the row is greyed out on them.
@@ -177,6 +188,7 @@ You can also put these variables in a `.env` file in the folder you start Pinson
 | `--ytm-cookie-file` | `MUSIC_YTM_COOKIE_FILE` | unset | Browser cookie file for YouTube Music search. Use it if anonymous search fails. |
 | `--engine` | `MUSIC_ENGINE` | unset: choose in the web app | Startup output: `nidoo` (speakers through nidoo-sound), `snapcast`, `chromecast`, `upnp`, `airplay`, `stream`, `local` (this computer's sound card) or `log` (log calls only, no sound). |
 | `--db` | `MUSIC_DB` | `pinson.db` | SQLite file holding favorites, playlists, play history and settings. Relative paths are resolved from the working directory. |
+| `--backup-keep` | `MUSIC_BACKUP_KEEP` | `7` | Nightly copies of the database kept in `backups/` next to it. `0` turns them off. See [Nightly copies](#run). |
 | `--favorites-file` | `MUSIC_FAVORITES_FILE` | `favorites.json` | Old favorites file. Imported into the database once, then renamed to `favorites.json.imported`. |
 | `--playlists-file` | `MUSIC_PLAYLISTS_FILE` | `playlists.json` | Old playlists file. Imported into the database once, then renamed to `playlists.json.imported`. |
 | `--nidoo-sound` | `MUSIC_NIDOO_SOUND` | `192.168.1.91:4953` | `nidoo-sound` PCM input, as `host:port`. |

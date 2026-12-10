@@ -42,6 +42,7 @@ pub mod search_history;
 pub mod setup;
 pub mod shutdown;
 pub mod smart;
+pub mod snapshots;
 pub mod song;
 pub mod source;
 pub mod speakers;

@@ -36,6 +36,7 @@ use pinson::radio::{RADIO_TTL, Radio, RadioCache};
 use pinson::search::YtmSearcher;
 use pinson::setup::{self, Checks, Severity, SystemProbe};
 use pinson::shutdown;
+use pinson::snapshots::{self, Snapshots};
 use pinson::source::YtDlpFfmpegSource;
 use pinson::ytdlp::{PYPI_URL, YtDlp, YtDlpBin, managed_dir};
 
@@ -123,7 +124,14 @@ async fn run(cfg: Config, errors: ErrorLog, deadline: shutdown::Clock) -> anyhow
         anyhow::bail!("{}", fatal.message);
     }
     let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let db = Db::open(&cfg.db)?;
+    let snapshots = Snapshots::new(&cfg.db, cfg.backup_keep);
+    let db = Db::open(&cfg.db).map_err(|e| match snapshots.newest() {
+        Some((_, copy)) => e.context(format!(
+            "the newest nightly copy is {}; see Restore from a nightly copy in the README",
+            copy.display()
+        )),
+        None => e,
+    })?;
     let hidden = pinson::hidden::Hidden::open(db.clone())?;
     let report = import_json_once(&db, &cfg.favorites_file, &cfg.playlists_file)?;
     if !report.already_done {
@@ -176,6 +184,25 @@ async fn run(cfg: Config, errors: ErrorLog, deadline: shutdown::Clock) -> anyhow
         cfg.ffmpeg.clone(),
         "deno".into(),
     );
+    // A damaged file holds back the nightly copies, so the good ones are not pushed out.
+    let db_problem = snapshots::check_at_startup(&db, &snapshots, &health);
+    let nightly = match (cfg.backup_keep, &db_problem) {
+        (0, _) => {
+            tracing::info!("backups: off");
+            None
+        }
+        (_, Some(_)) => {
+            tracing::warn!("backups: paused until the database check passes");
+            None
+        }
+        (keep, None) => {
+            tracing::info!(
+                "backups: nightly in {} (keep {keep})",
+                snapshots.dir().display()
+            );
+            Some(snapshots.spawn(|| chrono::Local::now().date_naive()))
+        }
+    };
     match cfg.loudness {
         Some(target) => tracing::info!("loudness: {target} LUFS"),
         None => tracing::info!("loudness: off"),
@@ -295,6 +322,7 @@ async fn run(cfg: Config, errors: ErrorLog, deadline: shutdown::Clock) -> anyhow
     let follows = Follows::new(db.clone(), searcher.clone(), REFRESH_PAUSE);
     let refresher = spawn_refresher(follows.clone(), REFRESH_INTERVAL);
 
+    let shutdown_db = db.clone();
     let (shutdown, _) = tokio::sync::watch::channel(false);
     let stop = shutdown.clone();
     let released = outputs.clone();
@@ -360,6 +388,12 @@ async fn run(cfg: Config, errors: ErrorLog, deadline: shutdown::Clock) -> anyhow
         m.shutdown().await;
     }
     refresher.abort();
+    if let Some(nightly) = nightly {
+        nightly.abort();
+    }
+    if let Err(e) = tokio::task::spawn_blocking(move || shutdown_db.optimize()).await? {
+        tracing::warn!("PRAGMA optimize failed: {e:#}");
+    }
     tracing::info!("stopped");
     Ok(())
 }
