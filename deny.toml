@@ -1,0 +1,17 @@
+# cargo-deny settings. CI runs only `cargo deny check advisories`
+# (.github/workflows/audit.yml): known vulnerabilities, unsound and
+# unmaintained crates, and yanked versions in Cargo.lock.
+
+[graph]
+# Check every crate that can end up in a build, whatever the features.
+all-features = true
+
+[advisories]
+# A yanked crate fails the check too: `cargo update -p <crate>` fixes it.
+yanked = "deny"
+ignore = [
+    # chrono and chrono-tz are flagged unmaintained, with no safe upgrade.
+    # No known vulnerability; replacing them is its own change.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no replacement chosen yet" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no replacement chosen yet" },
+]

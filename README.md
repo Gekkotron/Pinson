@@ -303,6 +303,14 @@ cargo test
 TZ=Europe/Paris node --test 'tests/web/*.test.mjs'   # web logic (Recently played day grouping)
 ```
 
+CI also fails a pull request on formatting or lint drift, and on a crate with a known advisory:
+
+```sh
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings          # also with --no-default-features
+cargo deny check advisories                        # ignored advisories are listed in deny.toml
+```
+
 ## API
 
 For app developers, see [docs/api.md](docs/api.md) for the HTTP routes, the WebSocket and MQTT.
