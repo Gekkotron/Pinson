@@ -317,6 +317,24 @@ impl From<FavoritesOrderError> for ApiError {
 
 type ApiResult<T> = Result<T, ApiError>;
 
+/// 400 unless `id` is a YouTube video id (see `song::valid_video_id`): ids
+/// end up in a yt-dlp URL, so `&`, `#`, `/`, spaces or odd lengths are refused.
+fn check_video_id(id: &str) -> ApiResult<()> {
+    if id.trim().is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "videoId must not be blank".into(),
+        ));
+    }
+    if !crate::song::valid_video_id(id) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "videoId must be a YouTube video id (11 letters, digits, - or _)".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn json_body<T>(body: Result<Json<T>, JsonRejection>) -> ApiResult<T> {
     body.map(|Json(v)| v)
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.body_text()))

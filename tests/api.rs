@@ -890,7 +890,7 @@ async fn search_unicode_query_passes_through() {
 #[tokio::test]
 async fn queue_next_then_state_shows_current() {
     let app = app();
-    let song = serde_json::to_value(song("abc", "One More Time")).unwrap();
+    let song = serde_json::to_value(song("abc00000000", "One More Time")).unwrap();
     let (status, body) = send(&app, "POST", "/api/queue/next", Some(song)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["started"], true);
@@ -899,7 +899,7 @@ async fn queue_next_then_state_shows_current() {
     let (status, state) = send(&app, "GET", "/api/state", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(state["current"]["id"], id);
-    assert_eq!(state["current"]["song"]["videoId"], "abc");
+    assert_eq!(state["current"]["song"]["videoId"], "abc00000000");
     assert_eq!(state["status"], "playing");
     assert!(state["positionMs"].is_u64());
     assert!(state["positionRunning"].is_boolean());
@@ -932,14 +932,14 @@ async fn delete_upcoming_is_204() {
         &app,
         "POST",
         "/api/queue/next",
-        Some(serde_json::to_value(song("a", "A")).unwrap()),
+        Some(serde_json::to_value(song("a0000000000", "A")).unwrap()),
     )
     .await;
     let (_, x) = send(
         &app,
         "POST",
         "/api/queue/next",
-        Some(serde_json::to_value(song("x", "X")).unwrap()),
+        Some(serde_json::to_value(song("x0000000000", "X")).unwrap()),
     )
     .await;
     let uri = format!("/api/queue/{}", x["id"]);
@@ -953,7 +953,12 @@ async fn delete_upcoming_is_204() {
 async fn move_upcoming_reorders_the_queue() {
     let app = app();
     let mut ids = Vec::new();
-    for (vid, title) in [("a", "A"), ("x", "X"), ("y", "Y"), ("z", "Z")] {
+    for (vid, title) in [
+        ("a0000000000", "A"),
+        ("x0000000000", "X"),
+        ("y0000000000", "Y"),
+        ("z0000000000", "Z"),
+    ] {
         let (_, res) = send(
             &app,
             "POST",
@@ -979,7 +984,10 @@ async fn move_upcoming_reorders_the_queue() {
     let (status, _) = send(&app, "POST", &uri, Some(json!({"after": ids[2]}))).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(upcoming(&state), ["z", "y", "x"]);
+    assert_eq!(
+        upcoming(&state),
+        ["z0000000000", "y0000000000", "x0000000000"]
+    );
 
     // The playing song, an unknown entry or an unknown anchor: 404.
     for (id, after) in [
@@ -996,7 +1004,7 @@ async fn move_upcoming_reorders_the_queue() {
         &app,
         "POST",
         &format!("/api/queue/{}/move", ids[1]),
-        Some(json!({"after": "y"})),
+        Some(json!({"after": "y0000000000"})),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1114,13 +1122,13 @@ async fn ws_sends_state_on_connect_and_on_change() {
         &app,
         "POST",
         "/api/queue/next",
-        Some(serde_json::to_value(song("a", "A")).unwrap()),
+        Some(serde_json::to_value(song("a0000000000", "A")).unwrap()),
     )
     .await;
     let second = next_json(&mut ws).await;
     assert_eq!(second["type"], "state");
     assert!(second["version"].as_u64().unwrap() > v0);
-    assert_eq!(second["current"]["song"]["videoId"], "a");
+    assert_eq!(second["current"]["song"]["videoId"], "a0000000000");
     assert!(
         second.get("build").is_none(),
         "only the first state names the build"
@@ -1217,14 +1225,14 @@ async fn skip_with_stale_entry_id_is_409() {
         &app,
         "POST",
         "/api/queue/next",
-        Some(serde_json::to_value(song("a", "A")).unwrap()),
+        Some(serde_json::to_value(song("a0000000000", "A")).unwrap()),
     )
     .await;
     send(
         &app,
         "POST",
         "/api/queue/next",
-        Some(serde_json::to_value(song("x", "X")).unwrap()),
+        Some(serde_json::to_value(song("x0000000000", "X")).unwrap()),
     )
     .await;
     let a_id = a["id"].as_u64().unwrap();
@@ -1243,13 +1251,19 @@ async fn skip_with_stale_entry_id_is_409() {
         assert!(body["error"].is_string(), "{action}");
     }
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(state["current"]["song"]["videoId"], "x");
+    assert_eq!(state["current"]["song"]["videoId"], "x0000000000");
 }
 
 #[tokio::test]
 async fn seek_jumps_in_the_current_song() {
     let app = app();
-    let (_, a) = send(&app, "POST", "/api/queue/next", Some(song_json("a", "A"))).await;
+    let (_, a) = send(
+        &app,
+        "POST",
+        "/api/queue/next",
+        Some(song_json("a0000000000", "A")),
+    )
+    .await;
     let a_id = a["id"].as_u64().unwrap();
     let uri = format!("/api/player/seek?positionMs=30000&entryId={a_id}");
     let (status, _) = send(&app, "POST", &uri, None).await;
@@ -1279,7 +1293,7 @@ async fn favorites_start_empty() {
 #[tokio::test]
 async fn favorites_put_list_newest_first_and_idempotent() {
     let app = app();
-    for (id, title) in [("a", "A"), ("b", "B")] {
+    for (id, title) in [("a0000000000", "A"), ("b0000000000", "B")] {
         let (status, _) = send(
             &app,
             "PUT",
@@ -1293,8 +1307,8 @@ async fn favorites_put_list_newest_first_and_idempotent() {
     let (status, _) = send(
         &app,
         "PUT",
-        "/api/favorites/a",
-        Some(song_json("a", "A renamed")),
+        "/api/favorites/a0000000000",
+        Some(song_json("a0000000000", "A renamed")),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -1302,8 +1316,8 @@ async fn favorites_put_list_newest_first_and_idempotent() {
     let (status, body) = send(&app, "GET", "/api/favorites", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.as_array().unwrap().len(), 2);
-    assert_eq!(body[0]["videoId"], "b");
-    assert_eq!(body[1]["videoId"], "a");
+    assert_eq!(body[0]["videoId"], "b0000000000");
+    assert_eq!(body[1]["videoId"], "a0000000000");
     assert_eq!(body[1]["title"], "A renamed");
     assert_eq!(body[0]["durationSecs"], 320);
 }
@@ -1311,7 +1325,11 @@ async fn favorites_put_list_newest_first_and_idempotent() {
 #[tokio::test]
 async fn favorites_reorder() {
     let app = app();
-    for (id, title) in [("a", "A"), ("b", "B"), ("c", "C")] {
+    for (id, title) in [
+        ("a0000000000", "A"),
+        ("b0000000000", "B"),
+        ("c0000000000", "C"),
+    ] {
         send(
             &app,
             "PUT",
@@ -1325,7 +1343,7 @@ async fn favorites_reorder() {
         &app,
         "PUT",
         "/api/favorites/order",
-        Some(order(json!(["a", "c", "b"]))),
+        Some(order(json!(["a0000000000", "c0000000000", "b0000000000"]))),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -1336,12 +1354,18 @@ async fn favorites_reorder() {
         .iter()
         .map(|s| s["videoId"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["a", "c", "b"]);
+    assert_eq!(ids, ["a0000000000", "c0000000000", "b0000000000"]);
 
     for (ids, want) in [
-        (json!(["a", "c"]), StatusCode::CONFLICT),
-        (json!(["a", "c", "b", "z"]), StatusCode::CONFLICT),
-        (json!(["a", "a", "b"]), StatusCode::BAD_REQUEST),
+        (json!(["a0000000000", "c0000000000"]), StatusCode::CONFLICT),
+        (
+            json!(["a0000000000", "c0000000000", "b0000000000", "z0000000000"]),
+            StatusCode::CONFLICT,
+        ),
+        (
+            json!(["a0000000000", "a0000000000", "b0000000000"]),
+            StatusCode::BAD_REQUEST,
+        ),
     ] {
         let (status, body) = send(
             &app,
@@ -1363,7 +1387,7 @@ async fn favorites_reorder() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (_, list) = send(&app, "GET", "/api/favorites", None).await;
     assert_eq!(list.as_array().unwrap().len(), 3);
-    assert_eq!(list[0]["videoId"], "a");
+    assert_eq!(list[0]["videoId"], "a0000000000");
 }
 
 #[tokio::test]
@@ -1387,10 +1411,16 @@ async fn favorites_put_rejects_bad_requests() {
 #[tokio::test]
 async fn favorites_delete() {
     let app = app();
-    send(&app, "PUT", "/api/favorites/a", Some(song_json("a", "A"))).await;
-    let (status, _) = send(&app, "DELETE", "/api/favorites/a", None).await;
+    send(
+        &app,
+        "PUT",
+        "/api/favorites/a0000000000",
+        Some(song_json("a0000000000", "A")),
+    )
+    .await;
+    let (status, _) = send(&app, "DELETE", "/api/favorites/a0000000000", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, body) = send(&app, "DELETE", "/api/favorites/a", None).await;
+    let (status, body) = send(&app, "DELETE", "/api/favorites/a0000000000", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body["error"].is_string());
     let (_, list) = send(&app, "GET", "/api/favorites", None).await;
@@ -1410,7 +1440,7 @@ async fn favorites_shuffle_with_none_is_409() {
 #[tokio::test]
 async fn favorites_shuffle_replaces_the_queue_and_plays() {
     let app = app();
-    for id in ["f1", "f2", "f3"] {
+    for id in ["f1000000000", "f2000000000", "f3000000000"] {
         send(
             &app,
             "PUT",
@@ -1423,14 +1453,14 @@ async fn favorites_shuffle_replaces_the_queue_and_plays() {
         &app,
         "POST",
         "/api/queue/next",
-        Some(song_json("old", "Old")),
+        Some(song_json("old00000000", "Old")),
     )
     .await;
     send(
         &app,
         "POST",
         "/api/queue/next",
-        Some(song_json("older", "Older")),
+        Some(song_json("older000000", "Older")),
     )
     .await;
     send(&app, "POST", "/api/player/pause", None).await;
@@ -1451,7 +1481,7 @@ async fn favorites_shuffle_replaces_the_queue_and_plays() {
         ids.push(entry["song"]["videoId"].as_str().unwrap().to_owned());
     }
     ids.sort();
-    assert_eq!(ids, ["f1", "f2", "f3"]);
+    assert_eq!(ids, ["f1000000000", "f2000000000", "f3000000000"]);
 
     // Shuffling doesn't touch the favorites themselves.
     let (_, list) = send(&app, "GET", "/api/favorites", None).await;
@@ -1461,7 +1491,13 @@ async fn favorites_shuffle_replaces_the_queue_and_plays() {
 #[tokio::test]
 async fn ws_sends_favorites_after_state_and_on_change() {
     let app = app();
-    send(&app, "PUT", "/api/favorites/a", Some(song_json("a", "A"))).await;
+    send(
+        &app,
+        "PUT",
+        "/api/favorites/a0000000000",
+        Some(song_json("a0000000000", "A")),
+    )
+    .await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, app.clone()).into_future());
@@ -1473,17 +1509,23 @@ async fn ws_sends_favorites_after_state_and_on_change() {
     let favs = next_json(&mut ws).await;
     assert_eq!(favs["type"], "favorites");
     assert_eq!(favs["songs"].as_array().unwrap().len(), 1);
-    assert_eq!(favs["songs"][0]["videoId"], "a");
+    assert_eq!(favs["songs"][0]["videoId"], "a0000000000");
     assert_eq!(next_json(&mut ws).await["type"], "playlists");
     assert_eq!(next_json(&mut ws).await["type"], "output");
 
-    send(&app, "PUT", "/api/favorites/b", Some(song_json("b", "B"))).await;
+    send(
+        &app,
+        "PUT",
+        "/api/favorites/b0000000000",
+        Some(song_json("b0000000000", "B")),
+    )
+    .await;
     let favs = next_json(&mut ws).await;
     assert_eq!(favs["type"], "favorites");
-    assert_eq!(favs["songs"][0]["videoId"], "b");
-    assert_eq!(favs["songs"][1]["videoId"], "a");
+    assert_eq!(favs["songs"][0]["videoId"], "b0000000000");
+    assert_eq!(favs["songs"][1]["videoId"], "a0000000000");
 
-    send(&app, "DELETE", "/api/favorites/a", None).await;
+    send(&app, "DELETE", "/api/favorites/a0000000000", None).await;
     let favs = next_json(&mut ws).await;
     assert_eq!(favs["songs"].as_array().unwrap().len(), 1);
 }
@@ -1529,7 +1571,7 @@ async fn playlists_crud_flow() {
         &app,
         "POST",
         &format!("{base}/songs"),
-        Some(json!({"songs": songs(&["a", "b"])})),
+        Some(json!({"songs": songs(&["a0000000000", "b0000000000"])})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1543,18 +1585,18 @@ async fn playlists_crud_flow() {
         &app,
         "PUT",
         &format!("{base}/order"),
-        Some(json!({"videoIds": ["b", "a"]})),
+        Some(json!({"videoIds": ["b0000000000", "a0000000000"]})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["songs"][0]["videoId"], "b");
-    assert_eq!(body["songs"][1]["videoId"], "a");
+    assert_eq!(body["songs"][0]["videoId"], "b0000000000");
+    assert_eq!(body["songs"][1]["videoId"], "a0000000000");
 
     let (status, body) = send(&app, "GET", &base, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["songs"].as_array().unwrap().len(), 2);
 
-    let (status, _) = send(&app, "DELETE", &format!("{base}/songs/a"), None).await;
+    let (status, _) = send(&app, "DELETE", &format!("{base}/songs/a0000000000"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, body) = send(&app, "GET", &base, None).await;
     assert_eq!(body["songs"].as_array().unwrap().len(), 1);
@@ -1572,12 +1614,12 @@ async fn playlists_create_with_songs_is_a_copy() {
         &app,
         "POST",
         "/api/playlists",
-        Some(json!({"name": "Discovery", "songs": songs(&["a", "b"])})),
+        Some(json!({"name": "Discovery", "songs": songs(&["a0000000000", "b0000000000"])})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(body["songs"][0]["videoId"], "a");
-    assert_eq!(body["songs"][1]["videoId"], "b");
+    assert_eq!(body["songs"][0]["videoId"], "a0000000000");
+    assert_eq!(body["songs"][1]["videoId"], "b0000000000");
     let (_, list) = send(&app, "GET", "/api/playlists", None).await;
     assert_eq!(list[0]["songCount"], 2);
 }
@@ -1588,13 +1630,19 @@ async fn playlists_errors() {
     let (status, body) = send(&app, "POST", "/api/playlists", Some(json!({"name": "  "}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].is_string());
-    let (status, _) = send(&app, "POST", "/api/playlists", Some(json!({"nom": "x"}))).await;
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/api/playlists",
+        Some(json!({"nom": "x0000000000"})),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = send(
         &app,
         "POST",
         "/api/playlists",
-        Some(json!({"name": "x", "songs": songs(&[" "])})),
+        Some(json!({"name": "x0000000000", "songs": songs(&[" "])})),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1608,7 +1656,7 @@ async fn playlists_errors() {
         &app,
         "PATCH",
         "/api/playlists/nope",
-        Some(json!({"name": "x"})),
+        Some(json!({"name": "x0000000000"})),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -1617,12 +1665,12 @@ async fn playlists_errors() {
         &app,
         "POST",
         "/api/playlists",
-        Some(json!({"name": "P", "songs": songs(&["a", "b"])})),
+        Some(json!({"name": "P", "songs": songs(&["a0000000000", "b0000000000"])})),
     )
     .await;
     let base = format!("/api/playlists/{}", created["id"].as_str().unwrap());
 
-    let (status, _) = send(&app, "DELETE", &format!("{base}/songs/zzz"), None).await;
+    let (status, _) = send(&app, "DELETE", &format!("{base}/songs/zzz00000000"), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = send(&app, "PATCH", &base, Some(json!({"name": ""}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1636,15 +1684,27 @@ async fn playlists_errors() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let order = format!("{base}/order");
-    let (status, _) = send(&app, "PUT", &order, Some(json!({"videoIds": ["a"]}))).await;
+    let (status, _) = send(
+        &app,
+        "PUT",
+        &order,
+        Some(json!({"videoIds": ["a0000000000"]})),
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = send(&app, "PUT", &order, Some(json!({"videoIds": ["a", "a"]}))).await;
+    let (status, _) = send(
+        &app,
+        "PUT",
+        &order,
+        Some(json!({"videoIds": ["a0000000000", "a0000000000"]})),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = send(&app, "PUT", &order, Some(json!({"ids": []}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     // Nothing above changed the order.
     let (_, body) = send(&app, "GET", &base, None).await;
-    assert_eq!(body["songs"][0]["videoId"], "a");
+    assert_eq!(body["songs"][0]["videoId"], "a0000000000");
 }
 
 #[tokio::test]
@@ -1722,13 +1782,16 @@ async fn queue_play_replaces_queue_from_start_index() {
         &app,
         "POST",
         "/api/queue/play",
-        Some(json!({ "songs": songs(&["a", "b", "c"]), "startIndex": 1 })),
+        Some(json!({ "songs": songs(&["a0000000000", "b0000000000", "c0000000000"]), "startIndex": 1 })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({ "count": 2 }));
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(video_ids(&state), ("b".to_owned(), vec!["c".to_owned()]));
+    assert_eq!(
+        video_ids(&state),
+        ("b0000000000".to_owned(), vec!["c0000000000".to_owned()])
+    );
     assert_eq!(state["status"], "playing");
 }
 
@@ -1739,7 +1802,7 @@ async fn queue_play_shuffle_keeps_all_songs() {
         &app,
         "POST",
         "/api/queue/play",
-        Some(json!({ "songs": songs(&["a", "b", "c"]), "startIndex": 2, "shuffle": true })),
+        Some(json!({ "songs": songs(&["a0000000000", "b0000000000", "c0000000000"]), "startIndex": 2, "shuffle": true })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1749,7 +1812,7 @@ async fn queue_play_shuffle_keeps_all_songs() {
     let mut all = upcoming;
     all.push(current);
     all.sort();
-    assert_eq!(all, ["a", "b", "c"]);
+    assert_eq!(all, ["a0000000000", "b0000000000", "c0000000000"]);
 }
 
 #[tokio::test]
@@ -1779,7 +1842,7 @@ async fn queue_play_rejects_bad_lists() {
         &app,
         "POST",
         "/api/queue/play",
-        Some(json!({ "songs": songs(&["a", "b", "c"]), "startIndex": 3 })),
+        Some(json!({ "songs": songs(&["a0000000000", "b0000000000", "c0000000000"]), "startIndex": 3 })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1789,11 +1852,123 @@ async fn queue_play_rejects_bad_lists() {
         &app,
         "POST",
         "/api/queue/play",
-        Some(json!({ "songs": songs(&["a", " "]) })),
+        Some(json!({ "songs": songs(&["a0000000000", " "]) })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, json!({ "error": "videoId must not be blank" }));
+}
+
+/// Ids that are not of YouTube's shape: each would reach yt-dlp's URL.
+fn odd_video_ids() -> Vec<String> {
+    [
+        "x&list=PL01",
+        "abcdefghij#",
+        "abc/defghij",
+        "abc defghij",
+        "abcdefghij",
+        "abcdefghijkl",
+    ]
+    .map(String::from)
+    .into_iter()
+    .chain([("a").repeat(5000)])
+    .collect()
+}
+
+#[tokio::test]
+async fn odd_video_ids_get_400_and_change_nothing() {
+    let app = app();
+    let (status, mine) = send(
+        &app,
+        "POST",
+        "/api/playlists",
+        Some(json!({ "name": "Mine", "songs": [song_json("a0000000000", "A")] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let add_songs = format!("/api/playlists/{}/songs", mine["id"].as_str().unwrap());
+    let encode = |id: &str| {
+        id.replace('%', "%25")
+            .replace('&', "%26")
+            .replace('#', "%23")
+            .replace('/', "%2F")
+            .replace(' ', "%20")
+    };
+    for odd in odd_video_ids() {
+        let one = song_json(&odd, "Odd");
+        let calls = [
+            ("POST", "/api/queue/next".to_owned(), Some(one.clone())),
+            (
+                "POST",
+                "/api/queue/play".to_owned(),
+                Some(json!({ "songs": [song_json("b0000000000", "B"), one.clone()] })),
+            ),
+            (
+                "POST",
+                "/api/queue/add".to_owned(),
+                Some(json!({ "songs": [one.clone()], "at": "end" })),
+            ),
+            (
+                "POST",
+                "/api/playlists".to_owned(),
+                Some(json!({ "name": "Odd", "songs": [one.clone()] })),
+            ),
+            (
+                "POST",
+                add_songs.clone(),
+                Some(json!({ "songs": [one.clone()] })),
+            ),
+            (
+                "PUT",
+                "/api/favorites/a0000000000".to_owned(),
+                Some(one.clone()),
+            ),
+            (
+                "POST",
+                "/api/hidden/songs".to_owned(),
+                Some(json!({ "song": one.clone() })),
+            ),
+            (
+                "POST",
+                "/api/autoplay/play".to_owned(),
+                Some(json!({ "videoId": odd })),
+            ),
+            (
+                "GET",
+                format!("/api/lyrics?videoId={}&title=t&artists=a", encode(&odd)),
+                None,
+            ),
+        ];
+        for (method, uri, body) in calls {
+            let (status, res) = send(&app, method, &uri, body).await;
+            let shown = &uri[..uri.len().min(60)];
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{method} {shown} {odd:.20}"
+            );
+            assert_eq!(
+                res["error"], "videoId must be a YouTube video id (11 letters, digits, - or _)",
+                "{method} {shown}"
+            );
+        }
+    }
+    let (_, state) = send(&app, "GET", "/api/state", None).await;
+    assert!(state["current"].is_null(), "nothing plays");
+    let (_, favorites) = send(&app, "GET", "/api/favorites", None).await;
+    assert_eq!(favorites, json!([]));
+    let (_, hidden) = send(&app, "GET", "/api/hidden", None).await;
+    assert_eq!(hidden["songs"], json!([]));
+    let (_, playlists) = send(&app, "GET", "/api/playlists", None).await;
+    assert_eq!(playlists.as_array().unwrap().len(), 1);
+    let (_, mine) = send(
+        &app,
+        "GET",
+        &format!("/api/playlists/{}", mine["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(mine["songs"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -1803,14 +1978,14 @@ async fn queue_add_next_and_end() {
         &app,
         "POST",
         "/api/queue/next",
-        Some(serde_json::to_value(song("a", "a")).unwrap()),
+        Some(serde_json::to_value(song("a0000000000", "a0000000000")).unwrap()),
     )
     .await;
     let (status, body) = send(
         &app,
         "POST",
         "/api/queue/add",
-        Some(json!({ "songs": songs(&["x", "y"]), "at": "next" })),
+        Some(json!({ "songs": songs(&["x0000000000", "y0000000000"]), "at": "next" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1819,13 +1994,13 @@ async fn queue_add_next_and_end() {
         &app,
         "POST",
         "/api/queue/add",
-        Some(json!({ "songs": songs(&["z"]), "at": "end" })),
+        Some(json!({ "songs": songs(&["z0000000000"]), "at": "end" })),
     )
     .await;
     let (_, state) = send(&app, "GET", "/api/state", None).await;
     let (current, upcoming) = video_ids(&state);
-    assert_eq!(current, "a");
-    assert_eq!(upcoming, ["x", "y", "z"]);
+    assert_eq!(current, "a0000000000");
+    assert_eq!(upcoming, ["x0000000000", "y0000000000", "z0000000000"]);
 }
 
 #[tokio::test]
@@ -1835,13 +2010,13 @@ async fn queue_add_when_idle_starts() {
         &app,
         "POST",
         "/api/queue/add",
-        Some(json!({ "songs": songs(&["x"]), "at": "end" })),
+        Some(json!({ "songs": songs(&["x0000000000"]), "at": "end" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({ "count": 1, "started": true }));
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(video_ids(&state).0, "x");
+    assert_eq!(video_ids(&state).0, "x0000000000");
 }
 
 #[tokio::test]
@@ -1864,7 +2039,7 @@ async fn stale_entry_id_after_queue_play_is_409() {
         &app,
         "POST",
         "/api/queue/play",
-        Some(json!({ "songs": songs(&["a"]) })),
+        Some(json!({ "songs": songs(&["a0000000000"]) })),
     )
     .await;
     let (_, state) = send(&app, "GET", "/api/state", None).await;
@@ -1873,7 +2048,7 @@ async fn stale_entry_id_after_queue_play_is_409() {
         &app,
         "POST",
         "/api/queue/play",
-        Some(json!({ "songs": songs(&["b"]) })),
+        Some(json!({ "songs": songs(&["b0000000000"]) })),
     )
     .await;
     let (status, _) = send(
@@ -1892,7 +2067,7 @@ async fn queue_play_shuffle_ignores_out_of_range_start_index() {
         &app(),
         "POST",
         "/api/queue/play",
-        Some(json!({ "songs": songs(&["a", "b", "c"]), "startIndex": 5, "shuffle": true })),
+        Some(json!({ "songs": songs(&["a0000000000", "b0000000000", "c0000000000"]), "startIndex": 5, "shuffle": true })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1905,12 +2080,12 @@ async fn lyrics_route_ok_404_400() {
     let (status, body) = send(
         &app,
         "GET",
-        "/api/lyrics?videoId=abc&title=One%20More%20Time&artists=Daft%20Punk&durationSecs=320",
+        "/api/lyrics?videoId=abc00000000&title=One%20More%20Time&artists=Daft%20Punk&durationSecs=320",
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["videoId"], "abc");
+    assert_eq!(body["videoId"], "abc00000000");
     assert_eq!(body["source"], "lrclib");
     assert_eq!(body["synced"], true);
     assert_eq!(body["instrumental"], false);
@@ -1925,7 +2100,7 @@ async fn lyrics_route_ok_404_400() {
     let (status, body) = send(
         &app,
         "GET",
-        "/api/lyrics?videoId=x&title=Nothing&artists=Nobody",
+        "/api/lyrics?videoId=x0000000000&title=Nothing&artists=Nobody",
         None,
     )
     .await;
@@ -1935,11 +2110,11 @@ async fn lyrics_route_ok_404_400() {
     for uri in [
         "/api/lyrics",
         "/api/lyrics?title=t&artists=a",
-        "/api/lyrics?videoId=x&artists=a",
-        "/api/lyrics?videoId=x&title=t",
+        "/api/lyrics?videoId=x0000000000&artists=a",
+        "/api/lyrics?videoId=x0000000000&title=t",
         "/api/lyrics?videoId=%20&title=t&artists=a",
-        "/api/lyrics?videoId=x&title=t&artists=a&durationSecs=abc",
-        "/api/lyrics?videoId=x&title=t&artists=a&durationSecs=-3",
+        "/api/lyrics?videoId=x0000000000&title=t&artists=a&durationSecs=abc",
+        "/api/lyrics?videoId=x0000000000&title=t&artists=a&durationSecs=-3",
     ] {
         let (status, body) = send(&app, "GET", uri, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
@@ -1950,7 +2125,7 @@ async fn lyrics_route_ok_404_400() {
     let (status, _) = send(
         &app,
         "GET",
-        "/api/lyrics?videoId=abc&title=One%20More%20Time&artists=Daft%20Punk&durationSecs=",
+        "/api/lyrics?videoId=abc00000000&title=One%20More%20Time&artists=Daft%20Punk&durationSecs=",
         None,
     )
     .await;
@@ -1959,7 +2134,7 @@ async fn lyrics_route_ok_404_400() {
     let (status, body) = send(
         &app,
         "GET",
-        "/api/lyrics?videoId=b&title=Boom&artists=Nobody",
+        "/api/lyrics?videoId=b0000000000&title=Boom&artists=Nobody",
         None,
     )
     .await;
@@ -2388,11 +2563,15 @@ async fn queue_next(app: &Router, id: &str) {
 #[tokio::test]
 async fn local_marker_follows_the_cache_in_song_responses_and_websocket_updates() {
     let mut services = services();
-    services.favorites.add(song("b", "B")).unwrap();
-    services.favorites.add(song("a", "A")).unwrap();
+    services.favorites.add(song("b0000000000", "B")).unwrap();
+    services.favorites.add(song("a0000000000", "A")).unwrap();
     let dir = std::env::temp_dir().join(format!("pinson-api-local-marker-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.wav"), include_bytes!("fixtures/sine2s.wav")).unwrap();
+    std::fs::write(
+        dir.join("a0000000000.wav"),
+        include_bytes!("fixtures/sine2s.wav"),
+    )
+    .unwrap();
     services.offline = Offline::idle(dir.clone(), services.db.clone(), services.favorites.clone());
     let app = app_from(services);
 
@@ -2401,14 +2580,17 @@ async fn local_marker_follows_the_cache_in_song_responses_and_websocket_updates(
     assert_eq!(favorites[1]["local"], false);
     let (status, playlist) = send(&app, "POST", "/api/playlists", Some(json!({
         "name": "Local tracks",
-        "songs": [song_json("a", "A"), { "videoId": "b", "title": "B", "artists": "", "local": true }],
+        "songs": [song_json("a0000000000", "A"), { "videoId": "b0000000000", "title": "B", "artists": "", "local": true }],
     }))).await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(playlist["songs"][0]["local"], true);
     assert_eq!(playlist["songs"][1]["local"], false);
 
     let mut ws = connect_ws(&app).await;
-    assert_eq!(next_json(&mut ws).await["localVideoIds"], json!(["a"]));
+    assert_eq!(
+        next_json(&mut ws).await["localVideoIds"],
+        json!(["a0000000000"])
+    );
     let favorites = next_json(&mut ws).await;
     assert_eq!(favorites["songs"][0]["local"], true);
     assert_eq!(favorites["songs"][1]["local"], false);
@@ -2581,12 +2763,12 @@ async fn repeat_setting_persists_and_shows_in_state() {
 #[tokio::test]
 async fn repeat_all_shows_the_loop_in_up_next() {
     let app = app_from(services_with_radio(FakeRadio::default(), false));
-    queue_next(&app, "a").await;
+    queue_next(&app, "a0000000000").await;
     let (status, _) = send(&app, "PUT", "/api/repeat", Some(json!({"mode": "all"}))).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, state) = send(&app, "GET", "/api/state", None).await;
     assert_eq!(state["upcoming"].as_array().unwrap().len(), 1);
-    assert_eq!(state["upcoming"][0]["song"]["videoId"], "a");
+    assert_eq!(state["upcoming"][0]["song"]["videoId"], "a0000000000");
     send(&app, "PUT", "/api/repeat", Some(json!({"mode": "off"}))).await;
     let (_, state) = send(&app, "GET", "/api/state", None).await;
     assert!(state["upcoming"].as_array().unwrap().is_empty());
@@ -2608,34 +2790,40 @@ async fn repeat_put_rejects_bad_values() {
 #[tokio::test]
 async fn play_suggestion_plays_it() {
     let radio = FakeRadio::default();
-    radio.set("a", ["a", "x"].map(radio_song).into());
+    radio.set(
+        "a0000000000",
+        ["a0000000000", "x0000000000"].map(radio_song).into(),
+    );
     let app = app_from(services_with_radio(radio, true));
-    queue_next(&app, "a").await;
+    queue_next(&app, "a0000000000").await;
     wait_for_suggestions(&app).await;
     let (status, _) = send(
         &app,
         "POST",
         "/api/autoplay/play",
-        Some(json!({"videoId": "x"})),
+        Some(json!({"videoId": "x0000000000"})),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(state["current"]["song"]["videoId"], "x");
+    assert_eq!(state["current"]["song"]["videoId"], "x0000000000");
 }
 
 #[tokio::test]
 async fn play_suggestion_that_is_gone_is_409() {
     let radio = FakeRadio::default();
-    radio.set("a", ["a", "x"].map(radio_song).into());
+    radio.set(
+        "a0000000000",
+        ["a0000000000", "x0000000000"].map(radio_song).into(),
+    );
     let app = app_from(services_with_radio(radio, true));
-    queue_next(&app, "a").await;
+    queue_next(&app, "a0000000000").await;
     wait_for_suggestions(&app).await;
     let (status, res) = send(
         &app,
         "POST",
         "/api/autoplay/play",
-        Some(json!({"videoId": "zzz"})),
+        Some(json!({"videoId": "zzz00000000"})),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -2653,30 +2841,35 @@ async fn play_suggestion_rejects_blank_id() {
 #[tokio::test]
 async fn state_carries_autoplay() {
     let radio = FakeRadio::default();
-    radio.set("a", ["a", "x", "y"].map(radio_song).into());
+    radio.set(
+        "a0000000000",
+        ["a0000000000", "x0000000000", "y0000000000"]
+            .map(radio_song)
+            .into(),
+    );
     let app = app_from(services_with_radio(radio, true));
     let (_, state) = send(&app, "GET", "/api/state", None).await;
     assert_eq!(
         state["autoplay"],
         json!({"enabled": true, "basedOn": null, "songs": []})
     );
-    queue_next(&app, "a").await;
+    queue_next(&app, "a0000000000").await;
     let state = wait_for_suggestions(&app).await;
     assert_eq!(state["autoplay"]["enabled"], true);
-    assert_eq!(state["autoplay"]["basedOn"]["videoId"], "a");
+    assert_eq!(state["autoplay"]["basedOn"]["videoId"], "a0000000000");
     let ids: Vec<_> = state["autoplay"]["songs"]
         .as_array()
         .unwrap()
         .iter()
         .map(|s| s["videoId"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["x", "y"]);
+    assert_eq!(ids, ["x0000000000", "y0000000000"]);
 }
 
 #[tokio::test]
 async fn ws_sends_autoplay_failed() {
     let radio = FakeRadio::default();
-    radio.fail("a");
+    radio.fail("a0000000000");
     let app = app_from(services_with_radio(radio, true));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2687,7 +2880,7 @@ async fn ws_sends_autoplay_failed() {
     for _ in 0..3 {
         next_json(&mut ws).await;
     }
-    queue_next(&app, "a").await;
+    queue_next(&app, "a0000000000").await;
     for _ in 0..10 {
         if next_json(&mut ws).await["type"] == "autoplayFailed" {
             return;
@@ -3061,7 +3254,11 @@ async fn mix_route_upstream_error_502() {
 }
 
 fn dp_songs() -> Vec<Song> {
-    vec![song("d1", "One"), song("d2", "Two"), song("d3", "Three")]
+    vec![
+        song("d1000000000", "One"),
+        song("d2000000000", "Two"),
+        song("d3000000000", "Three"),
+    ]
 }
 
 fn searcher_with(results: Vec<Song>) -> Arc<FakeSearcher> {
@@ -3081,7 +3278,7 @@ async fn mqtt_play_media_plays_only_top_song() {
     let out = dispatch(&app, Command::PlayMedia("daft punk".into())).await;
     assert_eq!(out, Outcome::Echo);
     let state = app.player.state();
-    assert_eq!(current_id(&app).as_deref(), Some("d1"));
+    assert_eq!(current_id(&app).as_deref(), Some("d1000000000"));
     assert!(state.upcoming.is_empty());
     assert!(!state.autoplay.enabled);
 }
@@ -3125,6 +3322,23 @@ async fn mqtt_play_media_search_error() {
     let out = dispatch(&app, Command::PlayMedia("x".into())).await;
     assert_eq!(out, Outcome::Nothing);
     assert_eq!(current_id(&app).as_deref(), Some("q1"));
+}
+
+#[tokio::test]
+async fn mqtt_play_media_refuses_an_odd_video_id() {
+    for odd in odd_video_ids() {
+        let app = services_with(
+            searcher_with(vec![song(&odd, "Odd"), song("d0000000000", "Fine")]),
+            Favorites::in_memory(),
+        );
+        app.player
+            .play_all(vec![song("q1", "Queued")])
+            .await
+            .unwrap();
+        let out = dispatch(&app, Command::PlayMedia("odd".into())).await;
+        assert_eq!(out, Outcome::Nothing, "{odd:.20}");
+        assert_eq!(current_id(&app).as_deref(), Some("q1"));
+    }
 }
 
 #[tokio::test]
@@ -4210,7 +4424,7 @@ async fn ws_hello_then_load_arrives() {
     let app = app_from(s);
     let mut ws = ws_greeted(&app).await;
     device_ready(&app, &hub, &mut ws).await;
-    queue_songs(&app, &["a"]).await;
+    queue_songs(&app, &["a0000000000"]).await;
     let load = next_of_type(&mut ws, "device.load").await;
     assert!(load["generation"].is_u64());
     assert!(
@@ -4227,7 +4441,7 @@ async fn ws_position_report_moves_state() {
     let app = app_from(s);
     let mut ws = ws_greeted(&app).await;
     device_ready(&app, &hub, &mut ws).await;
-    queue_songs(&app, &["a"]).await;
+    queue_songs(&app, &["a0000000000"]).await;
     let load = next_of_type(&mut ws, "device.load").await;
     ws_send(
         &mut ws,
@@ -4250,7 +4464,7 @@ async fn stream_route_serves_bytes_from_offset() {
     let app = app_from(s);
     let mut ws = ws_greeted(&app).await;
     device_ready(&app, &hub, &mut ws).await;
-    queue_songs(&app, &["a"]).await;
+    queue_songs(&app, &["a0000000000"]).await;
     let load = next_of_type(&mut ws, "device.load").await;
     let generation = load["generation"].as_u64().unwrap();
 
@@ -4266,7 +4480,7 @@ async fn stream_route_serves_bytes_from_offset() {
     assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
     assert!(res.headers().get(header::CONTENT_LENGTH).is_none());
     let body = res.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(body.to_vec(), pattern("a")[576..].to_vec());
+    assert_eq!(body.to_vec(), pattern("a0000000000")[576..].to_vec());
 }
 
 #[tokio::test]
@@ -4275,7 +4489,7 @@ async fn stream_route_404_for_old_generation() {
     let app = app_from(s);
     let mut ws = ws_greeted(&app).await;
     device_ready(&app, &hub, &mut ws).await;
-    queue_songs(&app, &["a"]).await;
+    queue_songs(&app, &["a0000000000"]).await;
     let load = next_of_type(&mut ws, "device.load").await;
     let old = load["generation"].as_u64().unwrap() + 100;
     let (status, body) = send(
@@ -4297,7 +4511,7 @@ async fn next_route_advances_queue() {
     let app = app_from(s);
     let mut ws = ws_greeted(&app).await;
     device_ready(&app, &hub, &mut ws).await;
-    queue_songs(&app, &["a", "b"]).await;
+    queue_songs(&app, &["a0000000000", "b0000000000"]).await;
     let load = next_of_type(&mut ws, "device.load").await;
     let generation = load["generation"].as_u64().unwrap();
     let (status, body) = get_bytes(
@@ -4306,9 +4520,9 @@ async fn next_route_advances_queue() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, pattern("b"));
+    assert_eq!(body, pattern("b0000000000"));
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(state["current"]["song"]["videoId"], "b");
+    assert_eq!(state["current"]["song"]["videoId"], "b0000000000");
 }
 
 #[tokio::test]
@@ -4317,7 +4531,7 @@ async fn next_route_without_after_follows_served() {
     let app = app_from(s);
     let mut ws = ws_greeted(&app).await;
     device_ready(&app, &hub, &mut ws).await;
-    queue_songs(&app, &["a", "b", "c"]).await;
+    queue_songs(&app, &["a0000000000", "b0000000000", "c0000000000"]).await;
     let load = next_of_type(&mut ws, "device.load").await;
     let generation = load["generation"].as_u64().unwrap();
     let (status, body) = get_bytes(
@@ -4326,10 +4540,10 @@ async fn next_route_without_after_follows_served() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, pattern("b"));
+    assert_eq!(body, pattern("b0000000000"));
     let (status, body) = get_bytes(&app, &format!("/api/device/next?device={DEVICE}")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, pattern("c"));
+    assert_eq!(body, pattern("c0000000000"));
 }
 
 #[tokio::test]
@@ -4338,7 +4552,7 @@ async fn next_route_204_when_queue_ends() {
     let app = app_from(s);
     let mut ws = ws_greeted(&app).await;
     device_ready(&app, &hub, &mut ws).await;
-    queue_songs(&app, &["a"]).await;
+    queue_songs(&app, &["a0000000000"]).await;
     let load = next_of_type(&mut ws, "device.load").await;
     let generation = load["generation"].as_u64().unwrap();
     let (status, body) = get_bytes(
@@ -4362,12 +4576,12 @@ async fn ws_ignores_device_messages_before_hello() {
     .await;
     ws_send(
         &mut ws,
-        json!({"type": "device.failed", "generation": 1, "reason": "x"}),
+        json!({"type": "device.failed", "generation": 1, "reason": "x0000000000"}),
     )
     .await;
     // The session is still alive: a hello afterwards works.
     device_ready(&app, &hub, &mut ws).await;
-    queue_songs(&app, &["a"]).await;
+    queue_songs(&app, &["a0000000000"]).await;
     next_of_type(&mut ws, "device.load").await;
 }
 
@@ -4532,7 +4746,7 @@ async fn hide_and_unhide_a_song() {
         &app,
         "POST",
         "/api/hidden/songs",
-        Some(json!({ "song": song_json("a", "A") })),
+        Some(json!({ "song": song_json("a0000000000", "A") })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -4541,16 +4755,16 @@ async fn hide_and_unhide_a_song() {
     let (_, body) = send(&app, "GET", "/api/hidden", None).await;
     assert_eq!(body["artists"], json!([]));
     let row = &body["songs"][0];
-    assert_eq!(row["videoId"], "a");
+    assert_eq!(row["videoId"], "a0000000000");
     assert_eq!(row["title"], "A");
     assert_eq!(row["artists"], "Daft Punk");
     assert_eq!(row["durationSecs"], 320);
     let at = row["hiddenAt"].as_str().unwrap();
     assert!(at.ends_with('Z') && at.contains('T'), "{at}");
 
-    let (status, _) = send(&app, "DELETE", "/api/hidden/songs/a", None).await;
+    let (status, _) = send(&app, "DELETE", "/api/hidden/songs/a0000000000", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = send(&app, "DELETE", "/api/hidden/songs/a", None).await;
+    let (status, _) = send(&app, "DELETE", "/api/hidden/songs/a0000000000", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (_, body) = send(&app, "GET", "/api/hidden", None).await;
     assert_eq!(body["songs"], json!([]));
@@ -4611,41 +4825,41 @@ async fn hide_artist_rejects_blank_and_bad_bodies() {
 #[tokio::test]
 async fn hiding_the_playing_song_skips_it() {
     let app = app();
-    queue_next(&app, "a").await;
-    queue_next(&app, "b").await;
+    queue_next(&app, "a0000000000").await;
+    queue_next(&app, "b0000000000").await;
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(state["current"]["song"]["videoId"], "a");
+    assert_eq!(state["current"]["song"]["videoId"], "a0000000000");
 
     // a song that is not playing: no skip
     let (_, body) = send(
         &app,
         "POST",
         "/api/hidden/songs",
-        Some(json!({ "song": song_json("zzz", "Z") })),
+        Some(json!({ "song": song_json("zzz00000000", "Z") })),
     )
     .await;
     assert_eq!(body, json!({ "skipped": false }));
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(state["current"]["song"]["videoId"], "a");
+    assert_eq!(state["current"]["song"]["videoId"], "a0000000000");
 
     let (status, body) = send(
         &app,
         "POST",
         "/api/hidden/songs",
-        Some(json!({ "song": song_json("a", "a") })),
+        Some(json!({ "song": song_json("a0000000000", "a0000000000") })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({ "skipped": true }));
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(state["current"]["song"]["videoId"], "b");
+    assert_eq!(state["current"]["song"]["videoId"], "b0000000000");
 }
 
 #[tokio::test]
 async fn hiding_the_playing_songs_artist_skips_it() {
     let app = app();
-    queue_next(&app, "a").await;
-    queue_next(&app, "b").await;
+    queue_next(&app, "a0000000000").await;
+    queue_next(&app, "b0000000000").await;
     let (status, body) = send(
         &app,
         "POST",
@@ -4657,46 +4871,54 @@ async fn hiding_the_playing_songs_artist_skips_it() {
     assert_eq!(body, json!({ "skipped": true }));
     // the next song is by the same artist, but an explicit queue entry still plays
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(state["current"]["song"]["videoId"], "b");
+    assert_eq!(state["current"]["song"]["videoId"], "b0000000000");
 }
 
 #[tokio::test]
 async fn hidden_songs_leave_the_suggestions_and_come_back() {
     let radio = FakeRadio::default();
-    radio.set("a", ["a", "x", "y"].map(radio_song).into());
+    radio.set(
+        "a0000000000",
+        ["a0000000000", "x0000000000", "y0000000000"]
+            .map(radio_song)
+            .into(),
+    );
     let app = app_from(services_with_radio(radio, true));
-    queue_next(&app, "a").await;
+    queue_next(&app, "a0000000000").await;
     let state = wait_for_suggestions(&app).await;
-    assert_eq!(suggestion_ids(&state), ["x", "y"]);
+    assert_eq!(suggestion_ids(&state), ["x0000000000", "y0000000000"]);
 
     let (status, _) = send(
         &app,
         "POST",
         "/api/hidden/songs",
-        Some(json!({ "song": song_json("x", "x") })),
+        Some(json!({ "song": song_json("x0000000000", "x0000000000") })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(suggestion_ids(&state), ["y"]);
+    assert_eq!(suggestion_ids(&state), ["y0000000000"]);
 
-    let (status, _) = send(&app, "DELETE", "/api/hidden/songs/x", None).await;
+    let (status, _) = send(&app, "DELETE", "/api/hidden/songs/x0000000000", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(suggestion_ids(&state), ["x", "y"]);
+    assert_eq!(suggestion_ids(&state), ["x0000000000", "y0000000000"]);
 }
 
 #[tokio::test]
 async fn hidden_artists_leave_the_suggestions() {
     let radio = FakeRadio::default();
     // radio_song credits everything to "Daft Punk"; give one song another artist
-    let mut other = radio_song("y");
+    let mut other = radio_song("y0000000000");
     other.artists = "Air".into();
-    radio.set("a", vec![radio_song("a"), radio_song("x"), other]);
+    radio.set(
+        "a0000000000",
+        vec![radio_song("a0000000000"), radio_song("x0000000000"), other],
+    );
     let services = services_with_radio(radio, true);
     let app = app_from(services);
     // `a` is by someone else, so hiding Daft Punk would skip it: play a song by Air
-    let mut seed = radio_song("a");
+    let mut seed = radio_song("a0000000000");
     seed.artists = "Air".into();
     send(
         &app,
@@ -4715,13 +4937,16 @@ async fn hidden_artists_leave_the_suggestions() {
     .await;
     assert_eq!(body, json!({ "skipped": false }));
     let (_, state) = send(&app, "GET", "/api/state", None).await;
-    assert_eq!(suggestion_ids(&state), ["y"]);
+    assert_eq!(suggestion_ids(&state), ["y0000000000"]);
 }
 
 #[tokio::test]
 async fn mixes_leave_out_hidden_songs() {
     let radio = FakeRadio::default();
-    radio.set("A", ["A", "x", "y"].map(radio_song).into());
+    radio.set(
+        "A",
+        ["A", "x0000000000", "y0000000000"].map(radio_song).into(),
+    );
     let services = services_with_mixes(radio);
     services.history.record(&song("A", "Alpha")).unwrap();
     let app = app_from(services);
@@ -4729,7 +4954,7 @@ async fn mixes_leave_out_hidden_songs() {
         &app,
         "POST",
         "/api/hidden/songs",
-        Some(json!({ "song": song_json("x", "x") })),
+        Some(json!({ "song": song_json("x0000000000", "x0000000000") })),
     )
     .await;
     let (_, body) = get_json(&app, "/api/mixes").await;
@@ -4739,7 +4964,7 @@ async fn mixes_leave_out_hidden_songs() {
         .iter()
         .map(|s| s["videoId"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["A", "y"]);
+    assert_eq!(ids, ["A", "y0000000000"]);
     let (_, one) = get_json(&app, "/api/mixes/A").await;
     assert_eq!(one["songs"].as_array().unwrap().len(), 2);
 
@@ -5335,18 +5560,21 @@ async fn mcp_create_playlist_from_search_ids() {
         ..song(id, title)
     };
     let searcher = Arc::new(FakeSearcher {
-        results: Some(vec![with_art("s1", "One"), with_art("s2", "Two")]),
+        results: Some(vec![
+            with_art("s1000000000", "One"),
+            with_art("s2000000000", "Two"),
+        ]),
         ..Default::default()
     });
     let services = services_with(searcher, Favorites::in_memory());
     let ctx = mcp_ctx(services.clone());
-    mcp_call(&ctx, "search_songs", json!({"query": "x"}))
+    mcp_call(&ctx, "search_songs", json!({"query": "x0000000000"}))
         .await
         .unwrap();
     let made = mcp_call(
         &ctx,
         "create_playlist",
-        json!({"name": "Mix", "songIds": ["s2", "s1"]}),
+        json!({"name": "Mix", "songIds": ["s2000000000", "s1000000000"]}),
     )
     .await
     .unwrap();
@@ -5362,30 +5590,59 @@ async fn mcp_create_playlist_from_search_ids() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let songs = body["songs"].as_array().unwrap();
-    assert_eq!(songs[0]["videoId"], "s2");
+    assert_eq!(songs[0]["videoId"], "s2000000000");
     assert_eq!(songs[0]["title"], "Two");
     assert_eq!(songs[0]["artists"], "Daft Punk");
-    assert_eq!(songs[0]["artworkUrl"], "https://img/s2.jpg");
-    assert_eq!(songs[1]["videoId"], "s1");
+    assert_eq!(songs[0]["artworkUrl"], "https://img/s2000000000.jpg");
+    assert_eq!(songs[1]["videoId"], "s1000000000");
 }
 
 #[tokio::test]
 async fn mcp_create_playlist_unknown_id_saves_nothing() {
     let services = services();
-    services.history.record(&song("known", "Known")).unwrap();
+    services
+        .history
+        .record(&song("known000000", "Known"))
+        .unwrap();
     let ctx = mcp_ctx(services.clone());
     let err = mcp_call(
         &ctx,
         "create_playlist",
-        json!({"name": "Mix", "songIds": ["known", "nope"]}),
+        json!({"name": "Mix", "songIds": ["known000000", "nope0000000"]}),
     )
     .await
     .unwrap_err();
     assert_eq!(
         err,
-        "unknown song IDs: nope. Find them with search_songs first; nothing was changed."
+        "unknown song IDs: nope0000000. Find them with search_songs first; nothing was changed."
     );
     assert!(services.playlists.list().is_empty());
+}
+
+#[tokio::test]
+async fn mcp_odd_song_ids_are_tool_errors() {
+    let services = services();
+    services
+        .history
+        .record(&song("known000000", "Known"))
+        .unwrap();
+    let ctx = mcp_ctx(services.clone());
+    for odd in odd_video_ids() {
+        for (tool, extra) in [
+            ("create_playlist", json!({"name": "Mix"})),
+            ("add_to_queue", json!({})),
+            ("play", json!({})),
+        ] {
+            let mut args = extra.clone();
+            args["songIds"] = json!(["known000000", odd]);
+            let err = mcp_call(&ctx, tool, args).await.unwrap_err();
+            assert!(err.contains("is not a song ID"), "{tool}: {err}");
+            assert!(err.len() < 200, "the id is cut short: {err}");
+        }
+    }
+    assert!(services.playlists.list().is_empty());
+    assert!(services.player.state().current.is_none());
+    assert!(services.player.state().upcoming.is_empty());
 }
 
 #[tokio::test]
@@ -5432,17 +5689,17 @@ async fn mcp_create_playlist_bad_name() {
 #[tokio::test]
 async fn mcp_add_to_playlist_counts_skipped() {
     let services = services();
-    services.history.record(&song("a", "A")).unwrap();
-    services.history.record(&song("b", "B")).unwrap();
+    services.history.record(&song("a0000000000", "A")).unwrap();
+    services.history.record(&song("b0000000000", "B")).unwrap();
     let made = services
         .playlists
-        .create("P", vec![song("a", "A")])
+        .create("P", vec![song("a0000000000", "A")])
         .unwrap();
     let ctx = mcp_ctx(services.clone());
     let out = mcp_call(
         &ctx,
         "add_to_playlist",
-        json!({"id": made.id, "songIds": ["a", "b"]}),
+        json!({"id": made.id, "songIds": ["a0000000000", "b0000000000"]}),
     )
     .await
     .unwrap();
@@ -5451,11 +5708,11 @@ async fn mcp_add_to_playlist_counts_skipped() {
     let err = mcp_call(
         &ctx,
         "add_to_playlist",
-        json!({"id": "nope", "songIds": ["a"]}),
+        json!({"id": "nope0000000", "songIds": ["a0000000000"]}),
     )
     .await
     .unwrap_err();
-    assert!(err.contains("nope"), "{err}");
+    assert!(err.contains("nope0000000"), "{err}");
 }
 
 #[tokio::test]
@@ -5530,14 +5787,14 @@ async fn mcp_play_playlist_then_now_playing() {
 #[tokio::test]
 async fn mcp_play_songs_shuffled_keeps_all() {
     let services = services();
-    for id in ["a", "b", "c"] {
+    for id in ["a0000000000", "b0000000000", "c0000000000"] {
         services.history.record(&song(id, id)).unwrap();
     }
     let ctx = mcp_ctx(services);
     let out = mcp_call(
         &ctx,
         "play",
-        json!({"songIds": mcp_ids(&["a", "b", "c"]), "shuffle": true}),
+        json!({"songIds": mcp_ids(&["a0000000000", "b0000000000", "c0000000000"]), "shuffle": true}),
     )
     .await
     .unwrap();
@@ -5546,7 +5803,7 @@ async fn mcp_play_songs_shuffled_keeps_all() {
     let mut all = mcp_up_next(&state);
     all.push(state["current"]["id"].as_str().unwrap().to_owned());
     all.sort();
-    assert_eq!(all, ["a", "b", "c"]);
+    assert_eq!(all, ["a0000000000", "b0000000000", "c0000000000"]);
     assert_eq!(out["first"]["id"], state["current"]["id"]);
 }
 
@@ -5568,30 +5825,34 @@ async fn mcp_play_empty_or_unknown_playlist_is_error() {
 #[tokio::test]
 async fn mcp_add_to_queue_next_and_end() {
     let services = services();
-    for id in ["a", "b", "c"] {
+    for id in ["a0000000000", "b0000000000", "c0000000000"] {
         services.history.record(&song(id, id)).unwrap();
     }
     let ctx = mcp_ctx(services);
-    mcp_call(&ctx, "play", json!({"songIds": ["a"]}))
+    mcp_call(&ctx, "play", json!({"songIds": ["a0000000000"]}))
         .await
         .unwrap();
-    let out = mcp_call(&ctx, "add_to_queue", json!({"songIds": ["b"], "at": "end"}))
-        .await
-        .unwrap();
+    let out = mcp_call(
+        &ctx,
+        "add_to_queue",
+        json!({"songIds": ["b0000000000"], "at": "end"}),
+    )
+    .await
+    .unwrap();
     assert_eq!(out, json!({"added": 1}));
     mcp_call(
         &ctx,
         "add_to_queue",
-        json!({"songIds": ["c"], "at": "next"}),
+        json!({"songIds": ["c0000000000"], "at": "next"}),
     )
     .await
     .unwrap();
     let state = mcp_call(&ctx, "now_playing", json!({})).await.unwrap();
-    assert_eq!(mcp_up_next(&state), ["c", "b"]);
+    assert_eq!(mcp_up_next(&state), ["c0000000000", "b0000000000"]);
     let err = mcp_call(
         &ctx,
         "add_to_queue",
-        json!({"songIds": ["b"], "at": "soon"}),
+        json!({"songIds": ["b0000000000"], "at": "soon"}),
     )
     .await
     .unwrap_err();
@@ -5601,14 +5862,14 @@ async fn mcp_add_to_queue_next_and_end() {
 #[tokio::test]
 async fn mcp_pause_resume_report_state() {
     let services = services();
-    services.history.record(&song("a", "A")).unwrap();
+    services.history.record(&song("a0000000000", "A")).unwrap();
     let ctx = mcp_ctx(services);
-    mcp_call(&ctx, "play", json!({"songIds": ["a"]}))
+    mcp_call(&ctx, "play", json!({"songIds": ["a0000000000"]}))
         .await
         .unwrap();
     let paused = mcp_call(&ctx, "pause", json!({})).await.unwrap();
     assert_eq!(paused["status"], "paused");
-    assert_eq!(paused["current"]["id"], "a");
+    assert_eq!(paused["current"]["id"], "a0000000000");
     let resumed = mcp_call(&ctx, "resume", json!({})).await.unwrap();
     assert_eq!(resumed["status"], "playing");
 }
@@ -5616,17 +5877,21 @@ async fn mcp_pause_resume_report_state() {
 #[tokio::test(start_paused = true)]
 async fn mcp_skip_and_previous() {
     let services = services();
-    for id in ["a", "b"] {
+    for id in ["a0000000000", "b0000000000"] {
         services.history.record(&song(id, id)).unwrap();
     }
     let ctx = mcp_ctx(services);
-    mcp_call(&ctx, "play", json!({"songIds": ["a", "b"]}))
-        .await
-        .unwrap();
+    mcp_call(
+        &ctx,
+        "play",
+        json!({"songIds": ["a0000000000", "b0000000000"]}),
+    )
+    .await
+    .unwrap();
     let skipped = mcp_call(&ctx, "skip", json!({})).await.unwrap();
-    assert_eq!(skipped["current"]["id"], "b");
+    assert_eq!(skipped["current"]["id"], "b0000000000");
     let back = mcp_call(&ctx, "previous", json!({})).await.unwrap();
-    assert_eq!(back["current"]["id"], "a");
+    assert_eq!(back["current"]["id"], "a0000000000");
 }
 
 #[tokio::test]
@@ -5646,7 +5911,7 @@ async fn mcp_now_playing_ids_can_be_saved_as_playlist() {
         &app,
         "POST",
         "/api/queue/play",
-        Some(json!({ "songs": [song("fresh1", "Fresh One"), song("fresh2", "Fresh Two")] })),
+        Some(json!({ "songs": [song("fresh100000", "Fresh One"), song("fresh200000", "Fresh Two")] })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -5797,7 +6062,7 @@ async fn mcp_tools_list_has_all_tools() {
 #[tokio::test]
 async fn mcp_round_trip_creates_playlist() {
     let searcher = Arc::new(FakeSearcher {
-        results: Some(vec![song("s1", "One"), song("s2", "Two")]),
+        results: Some(vec![song("s1000000000", "One"), song("s2000000000", "Two")]),
         ..Default::default()
     });
     let services = services_with(searcher, Favorites::in_memory());
@@ -5807,7 +6072,7 @@ async fn mcp_round_trip_creates_playlist() {
         rpc(
             1,
             "tools/call",
-            json!({"name": "search_songs", "arguments": {"query": "x"}}),
+            json!({"name": "search_songs", "arguments": {"query": "x0000000000"}}),
         ),
     )
     .await;
@@ -6181,12 +6446,15 @@ async fn backup_downloads_the_library_as_a_json_file() {
 async fn backup_restore_merges_and_reports_what_it_added() {
     let source = app_from({
         let services = services();
-        services.favorites.add(song("f1", "Fav")).unwrap();
+        services.favorites.add(song("f1000000000", "Fav")).unwrap();
         services
             .playlists
-            .create("Road trip", vec![song("p1", "On the road")])
+            .create("Road trip", vec![song("p1000000000", "On the road")])
             .unwrap();
-        services.history.record(&song("h1", "Played")).unwrap();
+        services
+            .history
+            .record(&song("h1000000000", "Played"))
+            .unwrap();
         services
     });
     let (_, backup) = send(&source, "GET", "/api/backup", None).await;
@@ -6196,11 +6464,11 @@ async fn backup_restore_merges_and_reports_what_it_added() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!({"favorites": 1, "playlists": 1, "plays": 1}));
     let (_, favorites) = send(&target, "GET", "/api/favorites", None).await;
-    assert_eq!(favorites[0]["videoId"], "f1");
+    assert_eq!(favorites[0]["videoId"], "f1000000000");
     let (_, playlists) = send(&target, "GET", "/api/playlists", None).await;
     assert_eq!(playlists[0]["name"], "Road trip");
     let (_, history) = send(&target, "GET", "/api/history", None).await;
-    assert_eq!(history[0]["song"]["videoId"], "h1");
+    assert_eq!(history[0]["song"]["videoId"], "h1000000000");
 
     let (status, body) = send(&target, "POST", "/api/backup/restore", Some(backup)).await;
     assert_eq!(status, StatusCode::OK);
@@ -6233,7 +6501,7 @@ async fn backup_restore_accepts_a_large_file() {
         .map(|i| {
             json!({
                 "playedAt": format!("2026-01-01T00:00:{:02}.{:06}+00:00", i % 60, i),
-                "song": song(&format!("v{i}"), "A title long enough to make the file big"),
+                "song": song(&format!("v{i:010}"), "A title long enough to make the file big"),
             })
         })
         .collect();

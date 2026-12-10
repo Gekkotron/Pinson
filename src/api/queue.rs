@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::{ApiError, ApiResult, MAX_QUEUE_SONGS, Services, song_payload};
+use super::{ApiError, ApiResult, MAX_QUEUE_SONGS, Services, check_video_id, song_payload};
 use crate::queue::{AddAt, EntryId};
 use crate::song::Song;
 
@@ -31,12 +31,7 @@ pub(super) async fn queue_next(
     body: Result<Json<Song>, JsonRejection>,
 ) -> ApiResult<Json<PlayNextResponse>> {
     let Json(song) = body.map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.body_text()))?;
-    if song.video_id.trim().is_empty() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "videoId must not be blank".into(),
-        ));
-    }
+    check_video_id(&song.video_id)?;
     let outcome = app.player.play_next(song).await?;
     Ok(Json(PlayNextResponse {
         id: outcome.id,
@@ -44,7 +39,7 @@ pub(super) async fn queue_next(
     }))
 }
 
-/// Checks a song list from a request body: 1..=500 songs, no blank videoId.
+/// Checks a song list from a request body: 1..=500 songs, each with a valid videoId.
 pub(super) fn check_songs(songs: &[Song]) -> ApiResult<()> {
     if songs.is_empty() || songs.len() > MAX_QUEUE_SONGS {
         return Err(ApiError(
@@ -52,13 +47,7 @@ pub(super) fn check_songs(songs: &[Song]) -> ApiResult<()> {
             format!("songs must hold 1 to {MAX_QUEUE_SONGS} songs"),
         ));
     }
-    if songs.iter().any(|s| s.video_id.trim().is_empty()) {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "videoId must not be blank".into(),
-        ));
-    }
-    Ok(())
+    songs.iter().try_for_each(|s| check_video_id(&s.video_id))
 }
 
 #[derive(Deserialize)]

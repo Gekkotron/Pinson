@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use crate::db::Db;
 use crate::favorites::Favorites;
 use crate::song::Song;
+use crate::song::valid_video_id;
 pub use mp3::Mp3Downloader;
 
 /// Settings key holding "on" or "off".
@@ -44,14 +45,6 @@ pub fn offline_enabled(db: &Db) -> anyhow::Result<bool> {
 /// Stores the switch.
 pub fn set_offline_enabled(db: &Db, on: bool) -> anyhow::Result<()> {
     db.set_setting(OFFLINE_SETTING, if on { "on" } else { "off" })
-}
-
-/// Whether `id` could be a YouTube video id; it becomes part of a file name.
-pub fn valid_video_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 #[derive(Clone)]
@@ -772,19 +765,27 @@ mod tests {
     #[test]
     fn scan_keeps_only_video_id_files() {
         let dir = TempDir::new();
-        std::fs::write(dir.0.join("abc_-1.webm"), b"12345").unwrap();
-        std::fs::write(dir.0.join("def.m4a"), b"12").unwrap();
+        std::fs::write(dir.0.join("abc_-1abcde.webm"), b"12345").unwrap();
+        std::fs::write(dir.0.join("def00000000.m4a"), b"12").unwrap();
         std::fs::write(dir.0.join("noext"), b"1").unwrap();
         std::fs::write(dir.0.join("a b.webm"), b"1").unwrap();
         std::fs::write(dir.0.join("abc.webm.part"), b"1").unwrap();
         std::fs::write(dir.0.join(".webm"), b"1").unwrap();
+        std::fs::write(dir.0.join("short.webm"), b"1").unwrap();
         std::fs::create_dir_all(dir.0.join("tmp")).unwrap();
-        std::fs::write(dir.0.join("tmp").join("zzz.webm"), b"1").unwrap();
+        std::fs::write(dir.0.join("tmp").join("zzz00000000.webm"), b"1").unwrap();
         let index = OfflineIndex::scan(&dir.0);
-        assert_eq!(index.path("abc_-1"), Some(dir.0.join("abc_-1.webm")));
-        assert_eq!(index.path("def"), Some(dir.0.join("def.m4a")));
-        assert_eq!(index.path("zzz"), None);
+        assert_eq!(
+            index.path("abc_-1abcde"),
+            Some(dir.0.join("abc_-1abcde.webm"))
+        );
+        assert_eq!(
+            index.path("def00000000"),
+            Some(dir.0.join("def00000000.m4a"))
+        );
+        assert_eq!(index.path("zzz00000000"), None);
         assert_eq!(index.path("noext"), None);
+        assert_eq!(index.path("short"), None, "not a video id's length");
         assert_eq!(index.bytes(), 7);
         assert!(
             OfflineIndex::scan(&dir.0.join("missing"))
@@ -806,16 +807,19 @@ mod tests {
     #[tokio::test]
     async fn sync_downloads_every_favorite_newest_first() {
         let dir = TempDir::new();
-        let favorites = favorites_of(&["new", "mid", "old"]);
+        let favorites = favorites_of(&["new00000000", "mid00000000", "old00000000"]);
         let downloader = FakeDownloader::new(10, &[]);
         let offline = service(&dir, &favorites, None, downloader.clone(), RETRY_AFTER);
         offline.sync().await;
-        assert_eq!(downloader.calls(), ["new", "mid", "old"]);
+        assert_eq!(
+            downloader.calls(),
+            ["new00000000", "mid00000000", "old00000000"]
+        );
         let status = offline.status();
         assert_eq!((status.saved, status.total, status.bytes), (3, 3, 30));
         assert!(status.enabled && !status.full && status.downloading.is_none());
         assert_eq!(status.failed, 0);
-        assert!(track(&dir, "mid").is_file());
+        assert!(track(&dir, "mid00000000").is_file());
     }
 
     #[tokio::test]
@@ -851,15 +855,15 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         let dir = TempDir::new();
-        let first = dir.0.join("first.wav");
-        let second = dir.0.join("second.wav");
+        let first = dir.0.join("first000000.wav");
+        let second = dir.0.join("second00000.wav");
         let fixture = include_bytes!("../tests/fixtures/sine2s.wav");
         std::fs::write(&first, fixture).unwrap();
         std::fs::write(&second, fixture).unwrap();
         let db = Db::in_memory();
         set_offline_enabled(&db, true).unwrap();
         let favorites = Favorites::open(db.clone()).unwrap();
-        for (id, album) in [("second", "Winter"), ("first", "Été")] {
+        for (id, album) in [("second00000", "Winter"), ("first000000", "Été")] {
             favorites
                 .add(Song {
                     video_id: id.into(),
@@ -901,7 +905,10 @@ mod tests {
             .unwrap()
         };
         let index = OfflineIndex::open(&dir.0, db.clone());
-        assert_eq!(local_path("first").as_deref(), Some("first.wav"));
+        assert_eq!(
+            local_path("first000000").as_deref(),
+            Some("first000000.wav")
+        );
         let offline = Offline::build(
             dir.0.clone(),
             index,
@@ -919,14 +926,17 @@ mod tests {
         );
         offline.sync().await;
         assert!(!first.exists() && !second.exists());
-        assert_eq!(local_path("first").as_deref(), Some("Artiste - Titre_.mp3"));
+        assert_eq!(
+            local_path("first000000").as_deref(),
+            Some("Artiste - Titre_.mp3")
+        );
 
         let restarted = OfflineIndex::open(&dir.0, db.clone());
         let path = dir.0.join("Artiste - Titre_.mp3");
-        assert_eq!(restarted.path("first"), Some(path.clone()));
+        assert_eq!(restarted.path("first000000"), Some(path.clone()));
         assert_eq!(
-            restarted.path("second"),
-            Some(dir.0.join("Artiste - Titre_ [second].mp3"))
+            restarted.path("second00000"),
+            Some(dir.0.join("Artiste - Titre_ [second00000].mp3"))
         );
         assert_eq!(restarted.bytes(), offline.status().bytes);
         let tag = Tag::read_from_path(&path).unwrap();
@@ -942,61 +952,68 @@ mod tests {
             vec![(1250, "Été\n".into())]
         );
         let source = source().with_offline(restarted);
-        let mut reader = source.open("first", Duration::ZERO).await.unwrap();
+        let mut reader = source.open("first000000", Duration::ZERO).await.unwrap();
         assert!(reader.read(&mut [0; 4096]).await.unwrap() > 0);
         drop(reader);
         offline.set_enabled(false).await.unwrap();
-        assert_eq!(local_path("first"), None);
-        assert_eq!(local_path("second"), None);
+        assert_eq!(local_path("first000000"), None);
+        assert_eq!(local_path("second00000"), None);
     }
 
     #[tokio::test]
     async fn migration_keeps_the_legacy_copy_if_the_mp3_would_exceed_the_limit() {
         let dir = TempDir::new();
-        let legacy = dir.0.join("a.webm");
+        let legacy = dir.0.join("a0000000000.webm");
         std::fs::write(&legacy, b"1234").unwrap();
         let offline = service(
             &dir,
-            &favorites_of(&["a"]),
+            &favorites_of(&["a0000000000"]),
             Some(5),
             FakeDownloader::new(6, &[]),
             RETRY_AFTER,
         );
         offline.sync().await;
-        assert_eq!(offline.inner.index.path("a"), Some(legacy.clone()));
+        assert_eq!(
+            offline.inner.index.path("a0000000000"),
+            Some(legacy.clone())
+        );
         assert_eq!(std::fs::read(legacy).unwrap(), b"1234");
-        assert!(!track(&dir, "a").exists());
+        assert!(!track(&dir, "a0000000000").exists());
     }
 
     #[tokio::test]
     async fn a_failed_song_waits_and_does_not_block_the_others() {
         let dir = TempDir::new();
-        let favorites = favorites_of(&["a", "bad", "c"]);
-        let downloader = FakeDownloader::new(5, &["bad"]);
+        let favorites = favorites_of(&["a0000000000", "bad00000000", "c0000000000"]);
+        let downloader = FakeDownloader::new(5, &["bad00000000"]);
         let offline = service(&dir, &favorites, None, downloader.clone(), RETRY_AFTER);
         offline.sync().await;
         let status = offline.status();
         assert_eq!((status.saved, status.total, status.failed), (2, 3, 1));
         offline.sync().await;
-        assert_eq!(downloader.calls(), ["a", "bad", "c"], "no retry yet");
+        assert_eq!(
+            downloader.calls(),
+            ["a0000000000", "bad00000000", "c0000000000"],
+            "no retry yet"
+        );
     }
 
     #[tokio::test]
     async fn a_failed_song_is_retried_after_the_backoff() {
         let dir = TempDir::new();
-        let favorites = favorites_of(&["bad"]);
-        let downloader = FakeDownloader::new(5, &["bad"]);
+        let favorites = favorites_of(&["bad00000000"]);
+        let downloader = FakeDownloader::new(5, &["bad00000000"]);
         let offline = service(&dir, &favorites, None, downloader.clone(), Duration::ZERO);
         offline.sync().await;
         offline.sync().await;
-        assert_eq!(downloader.calls(), ["bad", "bad"]);
+        assert_eq!(downloader.calls(), ["bad00000000", "bad00000000"]);
         assert_eq!(offline.status().failed, 0, "backoff is over");
     }
 
     #[tokio::test]
     async fn sync_deletes_files_of_songs_no_longer_favorites() {
         let dir = TempDir::new();
-        let favorites = favorites_of(&["keep", "drop"]);
+        let favorites = favorites_of(&["keep0000000", "drop0000000"]);
         let offline = service(
             &dir,
             &favorites,
@@ -1005,11 +1022,11 @@ mod tests {
             RETRY_AFTER,
         );
         offline.sync().await;
-        assert!(track(&dir, "drop").is_file());
-        favorites.remove("drop").unwrap();
+        assert!(track(&dir, "drop0000000").is_file());
+        favorites.remove("drop0000000").unwrap();
         offline.sync().await;
-        assert!(!track(&dir, "drop").exists());
-        assert!(track(&dir, "keep").is_file());
+        assert!(!track(&dir, "drop0000000").exists());
+        assert!(track(&dir, "keep0000000").is_file());
         let status = offline.status();
         assert_eq!((status.saved, status.total, status.bytes), (1, 1, 4));
     }
@@ -1017,11 +1034,11 @@ mod tests {
     #[tokio::test]
     async fn sync_stops_at_the_cap_and_reports_full() {
         let dir = TempDir::new();
-        let favorites = favorites_of(&["a", "b", "c"]);
+        let favorites = favorites_of(&["a0000000000", "b0000000000", "c0000000000"]);
         let downloader = FakeDownloader::new(10, &[]);
         let offline = service(&dir, &favorites, Some(20), downloader.clone(), RETRY_AFTER);
         offline.sync().await;
-        assert_eq!(downloader.calls(), ["a", "b"]);
+        assert_eq!(downloader.calls(), ["a0000000000", "b0000000000"]);
         let status = offline.status();
         assert!(status.full);
         assert_eq!((status.saved, status.total), (2, 3));
@@ -1031,7 +1048,7 @@ mod tests {
     #[tokio::test]
     async fn at_the_cap_with_everything_saved_is_not_full() {
         let dir = TempDir::new();
-        let favorites = favorites_of(&["a", "b"]);
+        let favorites = favorites_of(&["a0000000000", "b0000000000"]);
         let offline = service(
             &dir,
             &favorites,
@@ -1046,14 +1063,14 @@ mod tests {
     #[tokio::test]
     async fn off_does_nothing_and_turning_off_deletes_everything() {
         let dir = TempDir::new();
-        let favorites = favorites_of(&["a", "b"]);
+        let favorites = favorites_of(&["a0000000000", "b0000000000"]);
         let downloader = FakeDownloader::new(3, &[]);
         let offline = service(&dir, &favorites, None, downloader.clone(), RETRY_AFTER);
         offline.sync().await;
         assert_eq!(offline.status().saved, 2);
         offline.set_enabled(false).await.unwrap();
-        assert!(!track(&dir, "a").exists());
-        assert!(!track(&dir, "b").exists());
+        assert!(!track(&dir, "a0000000000").exists());
+        assert!(!track(&dir, "b0000000000").exists());
         let status = offline.status();
         assert_eq!((status.enabled, status.saved, status.bytes), (false, 0, 0));
         assert!(!offline_enabled(&offline.inner.db).unwrap());
@@ -1067,7 +1084,7 @@ mod tests {
     #[tokio::test]
     async fn status_names_the_song_being_downloaded() {
         let dir = TempDir::new();
-        let favorites = favorites_of(&["a"]);
+        let favorites = favorites_of(&["a0000000000"]);
         let offline = service(
             &dir,
             &favorites,
@@ -1075,18 +1092,18 @@ mod tests {
             FakeDownloader::new(1, &[]),
             RETRY_AFTER,
         );
-        offline.state().downloading = Some(song("a"));
+        offline.state().downloading = Some(song("a0000000000"));
         let status = offline.status();
         assert_eq!(
             status.downloading,
             Some(Downloading {
-                video_id: "a".into(),
-                title: "title a".into(),
+                video_id: "a0000000000".into(),
+                title: "title a0000000000".into(),
                 artist: "artist".into()
             })
         );
         let json = serde_json::to_value(&status).unwrap();
-        assert_eq!(json["downloading"]["videoId"], "a");
+        assert_eq!(json["downloading"]["videoId"], "a0000000000");
         assert_eq!(json["limitBytes"], serde_json::Value::Null);
     }
 }
