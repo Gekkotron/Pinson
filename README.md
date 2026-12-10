@@ -191,6 +191,7 @@ You can also put these variables in a `.env` file in the folder you start Pinson
 | `--airplay` | `MUSIC_AIRPLAY` | unset: pick one in the web app | AirPlay speaker to play on: its name, its id (the MAC address, such as `0A1B2C3D4E5F`) or `host[:port]`. A bare host is tried on port 7000 (AirPlay 2), then 5000. Used with `--engine airplay`. |
 | `--airplay-latency-ms` | `MUSIC_AIRPLAY_LATENCY_MS` | `2000` | Delay from a written byte to an AirPlay speaker's output, in ms (500 to 5000). Pause, skip and seek are heard after about this long. |
 | `--public-url` | `MUSIC_PUBLIC_URL` | the address facing the device | Where Cast and UPnP devices reach Pinson, as `http://` or `https://`. Set it when Pinson is behind a proxy or another address. |
+| `--allowed-hosts` | `MUSIC_ALLOWED_HOSTS` | unset | Host names Pinson answers on besides IP addresses, `localhost`, `.local` names and the host of `MUSIC_PUBLIC_URL`, comma-separated (for example `music.example,nas`). Requests to any other name get 403, which stops DNS rebinding. Set it when you open Pinson by a name such as `nas` or through a proxy. |
 | `--stream-latency-ms` | `MUSIC_STREAM_LATENCY_MS` | `1000` | How far behind the listener of `/stream.mp3` is assumed to be, in ms. Only moves the progress bar. |
 | `--mqtt-broker` | `MUSIC_MQTT_BROKER` | unset: MQTT off | MQTT broker, as `host[:port]`. The port defaults to `1883`. |
 | `--mqtt-user` | `MUSIC_MQTT_USER` | unset | MQTT user name, if the broker needs one. |

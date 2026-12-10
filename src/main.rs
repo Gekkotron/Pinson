@@ -301,6 +301,8 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
         offline,
         health,
         shutdown,
+        allowed_hosts: pinson::api::AllowedHosts::new(&cfg.allowed_hosts)
+            .with_public_url(cfg.public_url.as_deref()),
     };
     let mqtt = cfg.mqtt()?.map(|m| {
         tracing::info!("mqtt: {}:{} root {}", m.host, m.port, m.root);

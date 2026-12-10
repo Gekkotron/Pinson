@@ -3,6 +3,7 @@
 mod artwork;
 mod backup;
 mod favorites;
+mod guard;
 mod health;
 mod library;
 mod outputs;
@@ -14,6 +15,7 @@ mod streams;
 mod ws;
 
 pub use favorites::{play_something, shuffle_favorites};
+pub use guard::AllowedHosts;
 pub use search::SUGGEST_TIMEOUT;
 
 use std::sync::Arc;
@@ -116,9 +118,15 @@ pub struct Services {
     /// Set to `true` when the server begins shutting down, so endless bodies
     /// such as `/stream.mp3` end instead of holding the graceful shutdown.
     pub shutdown: tokio::sync::watch::Sender<bool>,
+    /// Host names the API answers besides addresses, `localhost` and `.local` names
+    /// (`MUSIC_ALLOWED_HOSTS` and the host of `MUSIC_PUBLIC_URL`).
+    pub allowed_hosts: AllowedHosts,
 }
 
+/// Every route here refuses cross-site requests (see `guard`); `/mcp` has its own
+/// check and the web page's static files need none.
 pub fn router(services: Services) -> Router {
+    let allowed_hosts = services.allowed_hosts.clone();
     Router::new()
         // Search
         .route("/api/search", get(search::search))
@@ -263,6 +271,10 @@ pub fn router(services: Services) -> Router {
         // WebSocket
         .route("/api/ws", get(ws::ws))
         .with_state(services)
+        .layer(axum::middleware::from_fn_with_state(
+            allowed_hosts,
+            guard::refuse_cross_site,
+        ))
 }
 
 /// An error answered as `{"error": "..."}`.

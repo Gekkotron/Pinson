@@ -121,6 +121,9 @@ pub struct Config {
     /// Where Chromecasts and UPnP renderers reach Pinson (http:// or https://), e.g. behind a proxy. Default: the address facing the device.
     #[arg(long, env = "MUSIC_PUBLIC_URL", value_parser = parse_public_url)]
     pub public_url: Option<String>,
+    /// Host names the web app and API answer besides IP addresses, `localhost` and `.local` names, comma-separated (e.g. `music.example,nas`). Any other Host gets 403, which stops DNS rebinding.
+    #[arg(long, env = "MUSIC_ALLOWED_HOSTS", value_delimiter = ',')]
+    pub allowed_hosts: Vec<String>,
     /// MQTT broker, as `host[:port]` (port 1883 by default). Unset: MQTT off.
     #[arg(long, env = "MUSIC_MQTT_BROKER")]
     pub mqtt_broker: Option<String>,
@@ -464,6 +467,15 @@ mod tests {
                 name: None
             })
         );
+    }
+
+    #[test]
+    fn allowed_hosts_flag() {
+        let cfg = Config::try_parse_from(["pinson"]).unwrap();
+        assert!(cfg.allowed_hosts.is_empty());
+        let cfg =
+            Config::try_parse_from(["pinson", "--allowed-hosts", "music.example,nas"]).unwrap();
+        assert_eq!(cfg.allowed_hosts, ["music.example", "nas"]);
     }
 
     #[test]
