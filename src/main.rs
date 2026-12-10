@@ -35,6 +35,7 @@ use pinson::playlists::Playlists;
 use pinson::radio::{RADIO_TTL, Radio, RadioCache};
 use pinson::search::YtmSearcher;
 use pinson::setup::{self, Checks, Severity, SystemProbe};
+use pinson::shutdown;
 use pinson::source::YtDlpFfmpegSource;
 use pinson::ytdlp::{PYPI_URL, YtDlp, YtDlpBin, managed_dir};
 
@@ -69,11 +70,29 @@ fn main() -> anyhow::Result<()> {
     if dotenv {
         tracing::info!("loaded settings from .env");
     }
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .context("starting the async runtime")?
-        .block_on(run(cfg, errors))
+        .context("starting the async runtime")?;
+    let (clock, expired) =
+        shutdown::deadline(shutdown::GRACE, shutdown::HARD_EXIT, shutdown::hard_exit);
+    let result = runtime.block_on(async {
+        tokio::select! {
+            result = run(cfg, errors, clock) => result,
+            () = expired.wait() => {
+                tracing::warn!(
+                    "not stopped {} s after the signal (running: {}): stopping anyway",
+                    shutdown::GRACE.as_secs(),
+                    shutdown::still_running()
+                );
+                Ok(())
+            }
+        }
+    });
+    // Drops every task left, which kills their child processes; a task stuck
+    // in blocking code can't hold the exit past this.
+    runtime.shutdown_timeout(shutdown::DROP_TASKS);
+    result
 }
 
 /// An empty `<temp dir>/pinson-info` for saved song info; `None` if it can't
@@ -93,7 +112,7 @@ fn fresh_info_dir() -> Option<std::path::PathBuf> {
     }
 }
 
-async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
+async fn run(cfg: Config, errors: ErrorLog, deadline: shutdown::Clock) -> anyhow::Result<()> {
     tracing::info!("{}", cfg.summary());
     // Before the database opens, so a bad setup stops here with one clear line.
     let problems = setup::check(&Checks::from_config(&cfg), &SystemProbe).await;
@@ -315,7 +334,8 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
     );
     let app = pinson::api::router(services.clone())
         .merge(pinson::mcp::router(services))
-        .merge(pinson::web::web_routes());
+        .merge(pinson::web::web_routes())
+        .layer(axum::middleware::from_fn(shutdown::count_requests));
     let addr = SocketAddr::new(cfg.bind, cfg.port);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -327,6 +347,8 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
+            tracing::info!("stopping");
+            deadline.start();
             // Ends the stream bodies (/stream.mp3, Cast and device songs), which would
             // otherwise hold this up.
             stop.send_replace(true);

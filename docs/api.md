@@ -2080,6 +2080,8 @@ GET /api/ws   (WebSocket upgrade)
 
 The server sends text frames. Each frame is a JSON object with a `type` field. Clients send nothing, except a browser tab that plays for "This device": see [Client messages](#client-messages). Any other frame you send is ignored.
 
+When the server shuts down it sends a Close frame. Reconnect, as for any dropped connection.
+
 ### Message types
 
 | `type` | When | Shape |

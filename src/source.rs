@@ -298,6 +298,7 @@ impl YtDlpFfmpegSource {
     /// Runs one `yt-dlp` to the end.
     async fn run_download(&self, args: Vec<String>) -> anyhow::Result<()> {
         let yt_dlp_bin = self.yt_dlp.get();
+        let _running = crate::shutdown::running("yt-dlp");
         let mut child = Command::new(&yt_dlp_bin)
             .args(args)
             .stdin(Stdio::null())
@@ -369,6 +370,7 @@ impl YtDlpFfmpegSource {
 
     async fn run_check(&self, args: Vec<String>) -> anyhow::Result<String> {
         let bin = self.yt_dlp.get();
+        let _running = crate::shutdown::running("yt-dlp");
         let output = tokio::time::timeout(
             CHECK_TIMEOUT,
             Command::new(&bin)
@@ -418,6 +420,10 @@ impl YtDlpFfmpegSource {
         start: Duration,
     ) -> anyhow::Result<PipelineReader> {
         let yt_dlp_bin = self.yt_dlp.get();
+        let running = vec![
+            crate::shutdown::running("yt-dlp"),
+            crate::shutdown::running("ffmpeg"),
+        ];
         let mut yt_dlp = Command::new(&yt_dlp_bin)
             .args(yt_dlp_args)
             .stdin(Stdio::null())
@@ -439,6 +445,7 @@ impl YtDlpFfmpegSource {
         let ffmpeg_err = LastLine::collect(ffmpeg.stderr.take());
         let stdout = ffmpeg.stdout.take().expect("piped stdout");
         Self::first_bytes(PipelineReader {
+            _running: running,
             yt_dlp: Some(yt_dlp),
             ffmpeg,
             stdout,
@@ -464,6 +471,7 @@ impl YtDlpFfmpegSource {
         }
         args.extend(["-i".into(), file.display().to_string()]);
         args.extend(["-f", "s16le", "-ar", "48000", "-ac", "2", "-"].map(String::from));
+        let running = vec![crate::shutdown::running("ffmpeg")];
         let mut ffmpeg = Command::new(&self.ffmpeg)
             .args(args)
             .stdin(Stdio::null())
@@ -475,6 +483,7 @@ impl YtDlpFfmpegSource {
         let ffmpeg_err = LastLine::collect(ffmpeg.stderr.take());
         let stdout = ffmpeg.stdout.take().expect("piped stdout");
         Self::first_bytes(PipelineReader {
+            _running: running,
             yt_dlp: None,
             ffmpeg,
             stdout,
@@ -658,6 +667,7 @@ pub fn tidy_error(line: &str) -> &str {
 }
 
 async fn run_prepare(yt_dlp: &Path, args: Vec<String>) -> anyhow::Result<()> {
+    let _running = crate::shutdown::running("yt-dlp");
     let mut child = Command::new(yt_dlp)
         .args(args)
         .stdin(Stdio::null())
@@ -679,6 +689,8 @@ async fn run_prepare(yt_dlp: &Path, args: Vec<String>) -> anyhow::Result<()> {
 
 /// A running `yt-dlp | ffmpeg` pipeline. Dropping it kills both processes.
 pub struct PipelineReader {
+    /// Counts the processes for the shutdown log.
+    _running: Vec<crate::shutdown::Running>,
     /// `None` when playing a saved file.
     yt_dlp: Option<Child>,
     ffmpeg: Child,
