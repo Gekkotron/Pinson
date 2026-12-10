@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::cipher::{AES_128, EncryptingKey, EncryptionContext, UnboundCipherKey};
 use aws_lc_rs::rsa::{OAEP_SHA1_MGF1SHA1, OaepPublicEncryptingKey, PublicEncryptingKey};
 use base64::Engine;
@@ -131,6 +132,47 @@ pub fn audio_packet(first: bool, seq: u16, ts: u32, ssrc: u32, payload: &[u8]) -
     p.extend_from_slice(&ssrc.to_be_bytes());
     p.extend_from_slice(payload);
     p
+}
+
+/// Seals realtime audio packets for AirPlay 2. A sealed packet is header,
+/// ciphertext, tag, then the 8 nonce bytes. Never seal a packet twice: a
+/// resend must reuse the stored bytes.
+pub struct AudioSeal {
+    key: LessSafeKey,
+    counter: u64,
+}
+
+impl AudioSeal {
+    pub fn new(shk: &[u8; 32]) -> Self {
+        Self {
+            key: LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, shk).expect("32-byte key")),
+            counter: 0,
+        }
+    }
+
+    /// Seals `payload` after the 12-byte RTP `header`, which stays in the
+    /// clear and, from byte 4 on, is the associated data.
+    pub fn seal(&mut self, header: &[u8; 12], payload: &[u8]) -> Vec<u8> {
+        let wire = self.counter.to_le_bytes();
+        self.counter += 1;
+        let mut n = [0u8; 12];
+        n[4..].copy_from_slice(&wire);
+        let mut data = payload.to_vec();
+        let tag = self
+            .key
+            .seal_in_place_separate_tag(
+                Nonce::assume_unique_for_key(n),
+                Aad::from(&header[4..12]),
+                &mut data,
+            )
+            .expect("sealing an audio frame cannot fail");
+        let mut out = Vec::with_capacity(12 + data.len() + 16 + 8);
+        out.extend_from_slice(header);
+        out.extend_from_slice(&data);
+        out.extend_from_slice(tag.as_ref());
+        out.extend_from_slice(&wire);
+        out
+    }
 }
 
 pub fn sync_packet(first: bool, now_ts: u32, latency_frames: u32, ntp: Ntp) -> [u8; 20] {
@@ -283,6 +325,34 @@ mod tests {
         let p = audio_packet(true, 0x0102, 0x03040506, 0x0708090a, &[0xaa, 0xbb]);
         assert_eq!(p, [0x80, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xaa, 0xbb]);
         assert_eq!(audio_packet(false, 0, 0, 0, &[])[1], 0x60);
+    }
+
+    #[test]
+    fn audio_seal_layout_and_open() {
+        use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+        let shk = [3u8; 32];
+        let mut seal = AudioSeal::new(&shk);
+        let header: [u8; 12] = [0x80, 0x60, 0, 1, 0, 0, 1, 0, 9, 9, 9, 9];
+        let payload = [0x55u8; 40];
+        let p1 = seal.seal(&header, &payload);
+        let p2 = seal.seal(&header, &payload);
+        assert_eq!(p1.len(), 12 + 40 + 16 + 8);
+        assert_eq!(&p1[..12], &header);
+        assert_ne!(p1[p1.len() - 8..], p2[p2.len() - 8..]);
+        assert_eq!(p1[p1.len() - 8..], 0u64.to_le_bytes());
+        assert_eq!(p2[p2.len() - 8..], 1u64.to_le_bytes());
+        let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &shk).unwrap());
+        let mut n = [0u8; 12];
+        n[4..].copy_from_slice(&p1[p1.len() - 8..]);
+        let mut body = p1[12..p1.len() - 8].to_vec();
+        let plain = key
+            .open_in_place(
+                Nonce::assume_unique_for_key(n),
+                Aad::from(&header[4..12]),
+                &mut body,
+            )
+            .unwrap();
+        assert_eq!(plain, &payload);
     }
 
     #[test]

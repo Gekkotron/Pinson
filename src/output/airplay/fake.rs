@@ -210,7 +210,10 @@ impl FakeReceiver {
                                 g.sender_timing = transport_port(t, "timing_port");
                             }
                         }
-                        r.lock().unwrap().reqs.push(req);
+                        // A `GET /info` probe is not part of the AirPlay 1 conversation.
+                        if method != "GET" {
+                            r.lock().unwrap().reqs.push(req);
+                        }
                         if method == "RECORD" && status == 200 {
                             recorded = true;
                         }

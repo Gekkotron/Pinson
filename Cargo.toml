@@ -27,6 +27,8 @@ futures-util = "0.3"
 thiserror = "2"
 reqwest = "0.13"
 aws-lc-rs = "1.19"
+num-bigint = "0.4"
+plist = "1"
 base64 = "0.22"
 rand = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -53,4 +55,9 @@ local-audio = ["dep:cpal"]
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+openairplay2 = "0.5"
 tokio-tungstenite = "0.28"
+
+# Big-number maths is very slow unoptimised; the SRP tests run it hundreds of times.
+[profile.dev.package.num-bigint]
+opt-level = 3

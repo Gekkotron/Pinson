@@ -7,12 +7,14 @@ use std::sync::{Arc, Mutex};
 use mdns_sd::{ServiceDaemon, ServiceEvent};
 use tokio::sync::watch;
 
+use super::airplay::ap2;
 use super::ssdp;
 use super::upnp::xml::DeviceDesc;
 
 const CAST_SERVICE: &str = "_googlecast._tcp.local.";
 const SNAP_SERVICE: &str = "_snapcast._tcp.local.";
 const RAOP_SERVICE: &str = "_raop._tcp.local.";
+const AIRPLAY_SERVICE: &str = "_airplay._tcp.local.";
 
 /// A Chromecast (or other Cast receiver) found on the network.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,13 +32,17 @@ pub struct SnapServer {
     pub host: IpAddr,
 }
 
-/// An AirPlay 1 (RAOP) speaker found on the network.
+/// An AirPlay speaker found on the network, listed once however many records it has.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AirplayDevice {
     pub id: String,
     pub name: String,
     pub model: Option<String>,
-    pub addr: SocketAddr,
+    pub ip: IpAddr,
+    /// The AirPlay 1 (`_raop`) port, when the speaker has a record Pinson can use.
+    pub raop_port: Option<u16>,
+    /// The AirPlay 2 (`_airplay`) port, when the speaker accepts transient pairing.
+    pub ap2_port: Option<u16>,
     /// The speaker needs AES-encrypted audio (`et` lists 1 but not 0).
     pub encrypt: bool,
 }
@@ -143,8 +149,66 @@ pub(crate) fn airplay_from(
         id,
         name,
         model: prop("am").filter(|m| !m.is_empty()),
-        addr: SocketAddr::new(IpAddr::V4(ip), port),
+        ip: IpAddr::V4(ip),
+        raop_port: Some(port),
+        ap2_port: None,
         encrypt,
+    })
+}
+
+/// What an `_airplay._tcp` record says about a speaker.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Ap2Record {
+    /// The `deviceid` TXT value without `:`, uppercased: the same id a `_raop` record has.
+    pub id: String,
+    pub name: String,
+    pub model: Option<String>,
+    pub ip: IpAddr,
+    pub port: u16,
+    /// Pinson can pair with it without a code.
+    pub usable: bool,
+}
+
+/// Reads a resolved `_airplay._tcp` record. `None` without a `deviceid` or an IPv4 address,
+/// and for a speaker that neither pairs transiently nor asks for a code (the `_raop` record,
+/// if any, then decides). A speaker that asks for a code comes back with `usable` false.
+pub(crate) fn airplay2_from(
+    fullname: &str,
+    prop: impl Fn(&str) -> Option<String>,
+    port: u16,
+    v4: &[Ipv4Addr],
+) -> Option<Ap2Record> {
+    let ip = pick_v4(v4)?;
+    let id: String = prop("deviceid")?
+        .chars()
+        .filter(|c| *c != ':')
+        .collect::<String>()
+        .to_uppercase();
+    if id.is_empty() {
+        return None;
+    }
+    let flags = prop("flags")
+        .and_then(|f| ap2::parse_features(&f))
+        .unwrap_or(0);
+    let features = prop("features").and_then(|f| ap2::parse_features(&f));
+    let code = ap2::needs_code(flags);
+    let transient = features.is_some_and(ap2::supports_transient);
+    if !code && !transient {
+        return None;
+    }
+    let name = fullname
+        .split("._airplay")
+        .next()
+        .unwrap_or(fullname)
+        .trim()
+        .to_string();
+    Some(Ap2Record {
+        id,
+        name,
+        model: prop("model").filter(|m| !m.is_empty()),
+        ip: IpAddr::V4(ip),
+        port,
+        usable: transient && !code,
     })
 }
 
@@ -159,7 +223,8 @@ struct State {
     /// By fullname: when it was last resolved (a counter) and the device.
     casts: HashMap<String, (u64, CastDevice)>,
     snaps: HashMap<String, SnapServer>,
-    airplay: HashMap<String, AirplayDevice>,
+    raop: HashMap<String, AirplayDevice>,
+    ap2: HashMap<String, Ap2Record>,
     resolved: u64,
 }
 
@@ -182,14 +247,63 @@ impl State {
         casts.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
         let mut snapservers: Vec<_> = self.snaps.values().cloned().collect();
         snapservers.sort_by_key(|s| s.host);
-        let mut airplay: Vec<_> = self.airplay.values().cloned().collect();
-        airplay.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        let airplay = self.merged_airplay();
         Found {
             casts,
             snapservers,
             renderers: Vec::new(),
             airplay,
         }
+    }
+
+    /// One row per speaker id. A speaker whose `_airplay` record asks for a code is hidden;
+    /// a usable `_airplay` record gives the name, model and address and adds the AirPlay 2
+    /// port; the `_raop` record, when there is one, keeps its port and encryption flag.
+    fn merged_airplay(&self) -> Vec<AirplayDevice> {
+        let mut by_id: HashMap<&str, Vec<&Ap2Record>> = HashMap::new();
+        for r in self.ap2.values() {
+            by_id.entry(r.id.as_str()).or_default().push(r);
+        }
+        let mut airplay: Vec<AirplayDevice> = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
+        // Two `_raop` records with one id: the lowest full name wins, every time.
+        let mut raops: Vec<(&String, &AirplayDevice)> = self.raop.iter().collect();
+        raops.sort_by_key(|(name, _)| *name);
+        for (_, raop) in raops {
+            if seen.contains(&raop.id.as_str()) {
+                continue;
+            }
+            seen.push(raop.id.as_str());
+            let records = by_id.get(raop.id.as_str());
+            if records.is_some_and(|rs| rs.iter().any(|r| !r.usable)) {
+                continue;
+            }
+            let mut dev = raop.clone();
+            if let Some(r) = records.and_then(|rs| rs.iter().min_by_key(|r| (&r.name, r.ip))) {
+                dev.name = r.name.clone();
+                dev.model = r.model.clone().or(dev.model);
+                dev.ip = r.ip;
+                dev.ap2_port = Some(r.port);
+            }
+            airplay.push(dev);
+        }
+        for (id, records) in &by_id {
+            if seen.contains(id) || records.iter().any(|r| !r.usable) {
+                continue;
+            }
+            let r = records.iter().min_by_key(|r| (&r.name, r.ip)).unwrap();
+            airplay.push(AirplayDevice {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                model: r.model.clone(),
+                ip: r.ip,
+                raop_port: None,
+                ap2_port: Some(r.port),
+                encrypt: false,
+            });
+        }
+        airplay.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        airplay
     }
 }
 
@@ -217,7 +331,7 @@ impl Discovery {
             }
         };
         let state = Arc::new(Mutex::new(State::default()));
-        for service in [CAST_SERVICE, SNAP_SERVICE, RAOP_SERVICE] {
+        for service in [CAST_SERVICE, SNAP_SERVICE, RAOP_SERVICE, AIRPLAY_SERVICE] {
             let events = match daemon.browse(service) {
                 Ok(e) => e,
                 Err(e) => {
@@ -257,10 +371,25 @@ impl Discovery {
                                 );
                                 match dev {
                                     Some(d) => {
-                                        st.airplay.insert(info.fullname.clone(), d);
+                                        st.raop.insert(info.fullname.clone(), d);
                                     }
                                     None => {
-                                        st.airplay.remove(&info.fullname);
+                                        st.raop.remove(&info.fullname);
+                                    }
+                                }
+                            } else if service == AIRPLAY_SERVICE {
+                                let rec = airplay2_from(
+                                    &info.fullname,
+                                    |k| info.get_property_val_str(k).map(str::to_string),
+                                    info.port,
+                                    &v4,
+                                );
+                                match rec {
+                                    Some(r) => {
+                                        st.ap2.insert(info.fullname.clone(), r);
+                                    }
+                                    None => {
+                                        st.ap2.remove(&info.fullname);
                                     }
                                 }
                             } else if let Some(ip) = pick_v4(&v4) {
@@ -282,7 +411,8 @@ impl Discovery {
                         ServiceEvent::ServiceRemoved(_, fullname) => {
                             st.casts.remove(&fullname);
                             st.snaps.remove(&fullname);
-                            st.airplay.remove(&fullname);
+                            st.raop.remove(&fullname);
+                            st.ap2.remove(&fullname);
                         }
                         _ => continue,
                     }
@@ -561,7 +691,9 @@ mod tests {
         assert_eq!(d.id, "0A1B2C3D4E5F");
         assert_eq!(d.name, "Living Room");
         assert_eq!(d.model.as_deref(), Some("AirPort10,115"));
-        assert_eq!(d.addr, "10.0.0.3:5000".parse().unwrap());
+        assert_eq!(d.ip, IpAddr::V4(ip("10.0.0.3")));
+        assert_eq!(d.raop_port, Some(5000));
+        assert_eq!(d.ap2_port, None);
         assert!(!d.encrypt);
     }
 
@@ -617,7 +749,9 @@ mod tests {
             id: "0A1B2C3D4E5F".into(),
             name: "Living Room".into(),
             model: None,
-            addr: "10.0.0.3:5000".parse().unwrap(),
+            ip: "10.0.0.3".parse().unwrap(),
+            raop_port: Some(5000),
+            ap2_port: None,
             encrypt: false,
         };
         tx.send(Found {
@@ -629,5 +763,123 @@ mod tests {
         assert_eq!(d.airplay("0A-1B-2C-3D-4E-5F"), Some(dev.clone()));
         assert_eq!(d.airplay("living room"), Some(dev));
         assert_eq!(d.airplay("kitchen"), None);
+    }
+
+    const AP2: &str = "HomePod._airplay._tcp.local.";
+
+    fn homepod_txt(flags: &str) -> impl Fn(&str) -> Option<String> + use<> {
+        let m: HashMap<String, String> = [
+            ("features", "0x4A7FDFD5,0xBC157FDE"),
+            ("flags", flags),
+            ("deviceid", "aa:bb:cc:dd:ee:ff"),
+            ("model", "AudioAccessory5,1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        move |k| m.get(k).cloned()
+    }
+
+    #[test]
+    fn airplay2_from_homepod_txt() {
+        let r = airplay2_from(AP2, homepod_txt("0x4"), 7000, &[ip("10.0.0.3")]).unwrap();
+        assert_eq!(r.id, "AABBCCDDEEFF");
+        assert_eq!(r.name, "HomePod");
+        assert_eq!(r.model.as_deref(), Some("AudioAccessory5,1"));
+        assert_eq!(r.ip, IpAddr::V4(ip("10.0.0.3")));
+        assert_eq!(r.port, 7000);
+        assert!(r.usable);
+    }
+
+    #[test]
+    fn airplay2_needs_code_flags() {
+        for flags in ["0x8", "0x80", "0x200"] {
+            let r = airplay2_from(AP2, homepod_txt(flags), 7000, &[ip("10.0.0.3")]).unwrap();
+            assert!(!r.usable, "{flags}");
+        }
+        // Neither transient pairing nor a code: the `_raop` record decides.
+        let t = txt(&[("deviceid", "AA:BB:CC:DD:EE:FF")]);
+        assert!(airplay2_from(AP2, t, 7000, &[ip("10.0.0.3")]).is_none());
+        assert!(airplay2_from(AP2, txt(&[]), 7000, &[ip("10.0.0.3")]).is_none());
+        assert!(airplay2_from(AP2, homepod_txt("0x4"), 7000, &[]).is_none());
+    }
+
+    fn raop_dev(ip_s: &str, name: &str) -> AirplayDevice {
+        AirplayDevice {
+            id: "AABBCCDDEEFF".into(),
+            name: name.into(),
+            model: Some("AirPort10,115".into()),
+            ip: ip(ip_s).into(),
+            raop_port: Some(5000),
+            ap2_port: None,
+            encrypt: true,
+        }
+    }
+
+    fn ap2_rec(usable: bool) -> Ap2Record {
+        Ap2Record {
+            id: "AABBCCDDEEFF".into(),
+            name: "Kitchen HomePod".into(),
+            model: Some("AudioAccessory5,1".into()),
+            ip: ip("10.0.0.4").into(),
+            port: 7000,
+            usable,
+        }
+    }
+
+    #[test]
+    fn merge_prefers_ap2_name_and_keeps_raop_port() {
+        let mut st = State::default();
+        st.raop.insert("r".into(), raop_dev("10.0.0.3", "Kitchen"));
+        st.ap2.insert("a".into(), ap2_rec(true));
+        let found = st.found().airplay;
+        assert_eq!(found.len(), 1);
+        let d = &found[0];
+        assert_eq!(d.name, "Kitchen HomePod");
+        assert_eq!(d.model.as_deref(), Some("AudioAccessory5,1"));
+        assert_eq!(d.ip, IpAddr::V4(ip("10.0.0.4")));
+        assert_eq!(d.raop_port, Some(5000));
+        assert_eq!(d.ap2_port, Some(7000));
+        assert!(d.encrypt);
+    }
+
+    #[test]
+    fn merge_code_device_hidden_even_with_raop() {
+        let mut st = State::default();
+        st.raop.insert("r".into(), raop_dev("10.0.0.3", "Kitchen"));
+        st.ap2.insert("a".into(), ap2_rec(false));
+        assert!(st.found().airplay.is_empty());
+    }
+
+    #[test]
+    fn merge_ap2_only_listed() {
+        let mut st = State::default();
+        st.ap2.insert("a".into(), ap2_rec(true));
+        let found = st.found().airplay;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].raop_port, None);
+        assert_eq!(found[0].ap2_port, Some(7000));
+        assert!(!found[0].encrypt);
+    }
+
+    #[test]
+    fn two_raop_records_with_one_id_pick_the_lowest_name() {
+        for _ in 0..8 {
+            let mut st = State::default();
+            st.raop
+                .insert("b._raop".into(), raop_dev("10.0.0.9", "Second"));
+            st.raop
+                .insert("a._raop".into(), raop_dev("10.0.0.3", "First"));
+            let found = st.found().airplay;
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].name, "First");
+        }
+    }
+
+    #[test]
+    fn merge_raop_only_unchanged() {
+        let mut st = State::default();
+        st.raop.insert("r".into(), raop_dev("10.0.0.3", "Kitchen"));
+        assert_eq!(st.found().airplay, vec![raop_dev("10.0.0.3", "Kitchen")]);
     }
 }
