@@ -80,10 +80,25 @@ enum Reply {
 
 impl HttpControl {
     pub fn new(desc: DeviceDesc, timeout: Duration, slow: Duration) -> Self {
-        let client = reqwest::Client::builder()
+        Self::pinned(desc, timeout, slow, None)
+    }
+
+    /// Like `new`; a control host written as a name connects only to `pin`'s addresses,
+    /// the ones checked to be on the local network. Redirects are never followed: a SOAP
+    /// call goes to the renderer or nowhere.
+    pub(crate) fn pinned(
+        desc: DeviceDesc,
+        timeout: Duration,
+        slow: Duration,
+        pin: Option<&super::Pin>,
+    ) -> Self {
+        let mut builder = reqwest::Client::builder()
             .no_proxy()
-            .build()
-            .expect("reqwest client");
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(pin) = pin {
+            builder = builder.resolve_to_addrs(&pin.host, &pin.addrs);
+        }
+        let client = builder.build().expect("reqwest client");
         Self {
             desc,
             client,
@@ -475,6 +490,34 @@ mod tests {
             c.transport_info().await,
             Err(SoapError::Transport(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn http_control_does_not_follow_redirects() {
+        let hit = Arc::new(Mutex::new(false));
+        let h = hit.clone();
+        let app = Router::new()
+            .route(
+                "/ctl",
+                post(|| async { axum::response::Redirect::temporary("/elsewhere") }),
+            )
+            .route(
+                "/elsewhere",
+                post(move || {
+                    *h.lock().unwrap() = true;
+                    async { (StatusCode::OK, reply("Play", &[])) }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let c = HttpControl::new(
+            desc(&format!("http://{addr}/ctl")),
+            Duration::from_secs(3),
+            Duration::from_secs(3),
+        );
+        assert!(c.play().await.is_err());
+        assert!(!*hit.lock().unwrap());
     }
 
     #[tokio::test]
