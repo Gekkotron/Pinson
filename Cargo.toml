@@ -56,7 +56,7 @@ tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 openairplay2 = "0.5"
-tokio-tungstenite = "0.28"
+tokio-tungstenite = "0.29"
 
 # Big-number maths is very slow unoptimised; the SRP tests run it hundreds of times.
 [profile.dev.package.num-bigint]
