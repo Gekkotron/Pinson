@@ -55,6 +55,7 @@ impl From<&str> for YtDlpBin {
 
 /// First line of `<bin> <arg>` (stdout), trimmed; `None` if it can't run, fails or times out.
 pub async fn tool_version(bin: &Path, arg: &str) -> Option<String> {
+    let _running = crate::shutdown::running("version check");
     let output = tokio::time::timeout(
         VERSION_TIMEOUT,
         Command::new(bin)
@@ -418,6 +419,7 @@ impl YtDlp {
         args: &[&str],
         log: &Arc<Mutex<Vec<String>>>,
     ) -> Result<bool, String> {
+        let _running = crate::shutdown::running("yt-dlp update");
         let output = Command::new(program)
             .args(args)
             .stdin(Stdio::null())

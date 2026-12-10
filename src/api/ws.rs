@@ -159,8 +159,12 @@ async fn ws_session(mut socket: WebSocket, app: Services) {
         devices,
         offline,
         health,
+        shutdown,
         ..
     } = app;
+    let _running = crate::shutdown::running("WebSocket");
+    // Closed when the server stops, so the tab reconnects to the next one.
+    let mut stopping = shutdown.subscribe();
     let mut device: Option<Connected> = None;
     let mut youtube = health.subscribe_broken();
     let mut states = player.subscribe();
@@ -192,6 +196,10 @@ async fn ws_session(mut socket: WebSocket, app: Services) {
     }
     loop {
         let msg = tokio::select! {
+            () = async { let _ = stopping.wait_for(|stop| *stop).await; } => {
+                let _ = socket.send(Message::Close(None)).await;
+                break;
+            }
             changed = states.changed() => {
                 if changed.is_err() {
                     break;
