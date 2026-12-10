@@ -13,7 +13,8 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, sleep, timeout_at};
 
-use super::upnp::xml::{DeviceDesc, parse_description};
+use super::upnp::fetch_description;
+use super::upnp::xml::DeviceDesc;
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 const PORT: u16 = 1900;
@@ -156,26 +157,12 @@ async fn search_round() -> Vec<String> {
     all
 }
 
-async fn fetch(client: &reqwest::Client, location: &str) -> Result<DeviceDesc, String> {
-    let body = client
-        .get(location)
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| e.to_string())?
-        .text()
-        .await
-        .map_err(|e| e.to_string())?;
-    parse_description(&body, location)
-}
-
 /// Runs one round: search, fetch new descriptions, return the live renderers.
 struct Round {
     seen: Seen,
     descs: HashMap<String, (u64, DeviceDesc)>,
     n: u64,
     fetched: u64,
-    client: reqwest::Client,
 }
 
 impl Round {
@@ -185,11 +172,6 @@ impl Round {
             descs: HashMap::new(),
             n: 0,
             fetched: 0,
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(FETCH_TIMEOUT)
-                .build()
-                .expect("reqwest client"),
         }
     }
 
@@ -199,7 +181,9 @@ impl Round {
         for loc in &locations {
             self.seen.mark(loc, self.n);
             if !self.descs.contains_key(loc) {
-                match fetch(&self.client, loc).await {
+                // The same checks as a typed description URL: a LAN device answering SSDP
+                // could name any location.
+                match fetch_description(loc, FETCH_TIMEOUT).await {
                     Ok(d) => {
                         self.fetched += 1;
                         self.descs.insert(loc.clone(), (self.fetched, d));

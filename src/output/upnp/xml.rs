@@ -67,20 +67,35 @@ fn find_renderer<'a, 'i>(device: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
         .find_map(find_renderer)
 }
 
+/// `host:port` of a URL, the scheme's default port filled in.
+fn origin(url: &Url) -> Option<(String, u16)> {
+    Some((url.host_str()?.to_string(), url.port_or_known_default()?))
+}
+
+/// Reads a description fetched from `location`. Control URLs must be on the description's
+/// host and port: a description chooses where Pinson sends SOAP, so a hostile one could
+/// otherwise aim those POSTs at any other machine.
 pub fn parse_description(xml: &str, location: &str) -> Result<DeviceDesc, String> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| format!("bad description: {e}"))?;
     let root = doc.root_element();
+    let location_url = Url::parse(location).map_err(|e| format!("bad description URL: {e}"))?;
+    let (host, port) =
+        origin(&location_url).ok_or_else(|| format!("no host in description URL {location}"))?;
     let base = text(root, "URLBase").unwrap_or_else(|| location.to_string());
-    let base = Url::parse(&base)
-        .or_else(|_| Url::parse(location))
-        .map_err(|e| format!("bad base URL: {e}"))?;
+    let base = Url::parse(&base).unwrap_or_else(|_| location_url.clone());
     let device = child(root, "device")
         .and_then(find_renderer)
         .ok_or_else(|| "no MediaRenderer with AVTransport".to_string())?;
     let resolve = |u: String| {
-        base.join(&u)
-            .map(|u| u.to_string())
-            .map_err(|e| format!("bad control URL {u}: {e}"))
+        let url = base
+            .join(&u)
+            .map_err(|e| format!("bad control URL {u}: {e}"))?;
+        if origin(&url).as_ref() != Some(&(host.clone(), port)) {
+            return Err(format!(
+                "control URL {url} isn't on the description's host {host}:{port}"
+            ));
+        }
+        Ok(url.to_string())
     };
     let av_transport = resolve(control_url(device, ":AVTransport:").expect("checked"))?;
     let rendering_control = control_url(device, ":RenderingControl:")
@@ -289,6 +304,55 @@ mod tests {
 <serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType>
 <controlURL>/cd</controlURL></service></serviceList></device></root>"#;
         assert!(parse_description(xml, "http://10.0.0.9/d.xml").is_err());
+    }
+
+    fn with_av_transport(control: &str, url_base: Option<&str>) -> String {
+        let base = url_base.map_or(String::new(), |b| format!("<URLBase>{b}</URLBase>"));
+        format!(
+            r#"<root xmlns="urn:schemas-upnp-org:device-1-0">{base}<device>
+<deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
+<UDN>uuid:x</UDN><serviceList><service>
+<serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+<controlURL>{control}</controlURL></service></serviceList></device></root>"#
+        )
+    }
+
+    #[test]
+    fn control_urls_stay_on_the_description_host() {
+        let loc = "http://10.0.0.3:49152/d.xml";
+        let d = parse_description(&with_av_transport("/avt", None), loc).unwrap();
+        assert_eq!(d.av_transport, "http://10.0.0.3:49152/avt");
+        let same = with_av_transport("http://10.0.0.3:49152/avt", None);
+        assert!(parse_description(&same, loc).is_ok());
+        for (control, base) in [
+            ("http://192.168.1.1/admin", None),
+            ("http://10.0.0.3:80/avt", None),
+            ("//169.254.169.254/latest", None),
+            ("/avt", Some("http://192.168.1.1:49152/")),
+        ] {
+            let err = parse_description(&with_av_transport(control, base), loc).unwrap_err();
+            assert!(
+                err.contains("isn't on the description's host 10.0.0.3:49152"),
+                "{control} {base:?}: {err}"
+            );
+        }
+        // The default port counts as written.
+        let d = parse_description(
+            &with_av_transport("http://10.0.0.3/avt", None),
+            "http://10.0.0.3:80/d.xml",
+        )
+        .unwrap();
+        assert_eq!(d.av_transport, "http://10.0.0.3/avt");
+    }
+
+    #[test]
+    fn rendering_control_stays_on_the_description_host() {
+        let xml = TV.replace(
+            "<controlURL>/rcr_control</controlURL>",
+            "<controlURL>http://10.0.0.1/x</controlURL>",
+        );
+        let err = parse_description(&xml, "http://10.0.0.3:49152/description.xml").unwrap_err();
+        assert!(err.contains("http://10.0.0.1/x"), "{err}");
     }
 
     #[test]

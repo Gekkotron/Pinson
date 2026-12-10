@@ -44,6 +44,7 @@ impl Mp3Downloader {
     }
 
     async fn encode(&self, input: &Path, output: &Path) -> anyhow::Result<()> {
+        let _running = crate::shutdown::running("ffmpeg");
         let result = Command::new(&self.source.ffmpeg)
             .args(["-nostdin", "-v", "error", "-y", "-i"])
             .arg(input)

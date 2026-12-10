@@ -40,6 +40,7 @@ pub mod radio;
 pub mod search;
 pub mod search_history;
 pub mod setup;
+pub mod shutdown;
 pub mod smart;
 pub mod snapshots;
 pub mod song;
