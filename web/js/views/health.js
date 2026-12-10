@@ -1,10 +1,10 @@
-// Health (`#/health`): playback check, yt-dlp version + update, server facts, recent problems, backup.
+// Health (`#/health`): playback check, yt-dlp version + update, server facts, database check + nightly copies, recent problems, backup.
 // The server does the checking and updating; this page paints GET /api/health and polls while an update runs.
 
 import { BACKUP_URL, health, healthCheck, restoreBackup, updateYtDlp } from '../api.js';
 import { restoreSummary } from '../backup-format.js';
 import { formatVersion } from '../build-check.js';
-import { formatUptime, isNewer, relativeTime } from '../health-format.js';
+import { databaseLines, formatUptime, isNewer, relativeTime } from '../health-format.js';
 import { icon } from '../icons.js';
 import { connectInfo } from '../mcp-connect.js';
 import { h, toast } from '../ui.js';
@@ -181,6 +181,22 @@ export function renderHealth(el) {
     );
   }
 
+  /** The startup check of pinson.db and its nightly copies in backups/; null before the check ran. */
+  function databaseCard() {
+    if (!data.database) return null;
+    const d = databaseLines(data.database);
+    return card(
+      'Database',
+      row('Check', h('span', { class: d.ok ? '' : 'health-bad', text: d.check })),
+      row('Nightly copies', d.snapshots),
+      !d.ok &&
+        h('p', {
+          class: 'health-result health-bad',
+          text: 'pinson.db is damaged. Nightly copies are paused so the good ones are kept. See "Restore from a nightly copy" in the README.',
+        }),
+    );
+  }
+
   function problemsCard() {
     const list = data.problems || [];
     if (!list.length) return card('Recent problems', h('div', { class: 'health-muted', text: 'No problems since Pinson started.' }));
@@ -212,7 +228,12 @@ export function renderHealth(el) {
   const backup = backupCard(); // keeps its own state across repaints
 
   function paint() {
-    body.replaceChildren(checkCard(), ytDlpCard(), serverCard(), problemsCard(), connect, backup);
+    const database = databaseCard();
+    const damaged = database && data.database.problem;
+    // A damaged database comes first: it is the one thing on the page that loses data.
+    body.replaceChildren(
+      ...[damaged && database, checkCard(), ytDlpCard(), serverCard(), !damaged && database, problemsCard(), connect, backup].filter(Boolean),
+    );
   }
 
   function schedule() {

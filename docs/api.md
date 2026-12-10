@@ -614,7 +614,7 @@ Liveness probe for Docker and monitors. Spawns nothing: it takes the database lo
 
 ### GET /api/health
 
-Versions, the last playback check, the yt-dlp update state and the recent problems.
+Versions, the last playback check, the yt-dlp update state, the database check and the recent problems.
 
 ```json
 {
@@ -633,6 +633,7 @@ Versions, the last playback check, the yt-dlp update state and the recent proble
   "output": { "name": "Nidoo", "kind": "nidoo" },
   "check": null,
   "broken": null,
+  "database": { "problem": null, "newestSnapshot": "2026-12-09", "keep": 7 },
   "problems": [
     { "at": "2026-11-23T09:30:00Z", "level": "warn", "target": "pinson::player", "message": "...", "count": 2 }
   ]
@@ -645,6 +646,7 @@ Versions, the last playback check, the yt-dlp update state and the recent proble
 - `tools` lists ffmpeg and deno; `version` is `null` when the tool isn't found. `output` is `null` when no output is chosen.
 - `check` is the last result of `POST /api/health/check`, or `null` before the first one. Pinson also runs the check itself, see [Broken YouTube playback](#broken-youtube-playback).
 - `broken` is `{"error": "...", "since": "<RFC 3339>"}` while YouTube playback is broken, else `null`. `error` and `since` come from the first check that failed.
+- `database` is what Pinson found when it checked `pinson.db` at startup (`PRAGMA quick_check`). `problem` is `null` when the file is fine, else what SQLite reported; the problem is also logged as an error. `newestSnapshot` is the day (`YYYY-MM-DD`) of the newest nightly copy in `backups/` next to the database, or `null` when there is none. `keep` is `MUSIC_BACKUP_KEEP`, 0 when nightly copies are off. While `problem` is set, nightly copies are paused so the good ones are not pushed out. `database` is `null` before the check ran.
 - `problems` are the last 50 WARN and ERROR log events since start, newest first; consecutive repeats are collapsed into one entry with a `count`.
 
 ### POST /api/health/check

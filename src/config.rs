@@ -68,6 +68,9 @@ pub struct Config {
     /// SQLite file holding favorites, playlists, play history and settings.
     #[arg(long, env = "MUSIC_DB", default_value = "pinson.db")]
     pub db: PathBuf,
+    /// Nightly copies of the database kept in `backups/` next to it; `0` turns them off.
+    #[arg(long, env = "MUSIC_BACKUP_KEEP", default_value_t = crate::snapshots::DEFAULT_KEEP)]
+    pub backup_keep: usize,
     /// Old favorites JSON file, imported into the database once, then renamed to `*.imported`.
     #[arg(long, env = "MUSIC_FAVORITES_FILE", default_value = "favorites.json")]
     pub favorites_file: PathBuf,
@@ -268,8 +271,12 @@ impl Config {
                 mqtt.push_str(" password=***");
             }
         }
+        let backups = match self.backup_keep {
+            0 => "off".to_owned(),
+            n => format!("keep {n}"),
+        };
         format!(
-            "settings: bind={} port={} engine={engine} db={} offline={} ({cap}) mqtt={mqtt}",
+            "settings: bind={} port={} engine={engine} db={} backups={backups} offline={} ({cap}) mqtt={mqtt}",
             self.bind,
             self.port,
             self.db.display(),
@@ -627,7 +634,7 @@ mod tests {
         let cfg = Config::try_parse_from(["pinson", "--db", "data/pinson.db"]).unwrap();
         assert_eq!(
             cfg.summary(),
-            "settings: bind=0.0.0.0 port=8082 engine=none db=data/pinson.db \
+            "settings: bind=0.0.0.0 port=8082 engine=none db=data/pinson.db backups=keep 7 \
              offline=data/offline (cap 20 GB) mqtt=off"
         );
         let cfg = Config::try_parse_from([
@@ -636,6 +643,8 @@ mod tests {
             "nidoo",
             "--offline-max-gb",
             "0",
+            "--backup-keep",
+            "0",
             "--mqtt-broker",
             "broker.lan",
         ])
@@ -643,6 +652,7 @@ mod tests {
         let summary = cfg.summary();
         assert!(summary.contains(" engine=nidoo "), "{summary}");
         assert!(summary.contains("(no cap)"), "{summary}");
+        assert!(summary.contains(" backups=off "), "{summary}");
         assert!(summary.ends_with(" mqtt=broker.lan:1883"), "{summary}");
     }
 

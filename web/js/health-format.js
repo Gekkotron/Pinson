@@ -1,4 +1,4 @@
-// Pure helpers for the Health page (`#/health`): relative times, uptime, yt-dlp version compare.
+// Pure helpers for the Health page (`#/health`): relative times, uptime, yt-dlp version compare, database card.
 
 /** "just now" / "3 min ago" / "2 h ago" / "3 days ago" for an ISO time, against `now` (ms). */
 export function relativeTime(iso, now = Date.now()) {
@@ -43,4 +43,16 @@ export function isNewer(a, b) {
     if (x !== y) return x > y;
   }
   return false;
+}
+
+/** The Database card's lines from `GET /api/health`'s `database` ({ problem, newestSnapshot, keep }). */
+export function databaseLines({ problem, newestSnapshot, keep }) {
+  let snapshots;
+  if (!keep) snapshots = newestSnapshot ? `Off (newest ${newestSnapshot})` : 'Off';
+  else snapshots = `${newestSnapshot ? `Newest ${newestSnapshot}` : 'None yet'}, keeps the last ${keep}`;
+  return {
+    ok: !problem,
+    check: problem ? `Damaged: ${problem}` : 'Passed at startup',
+    snapshots,
+  };
 }
