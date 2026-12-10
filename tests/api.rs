@@ -319,6 +319,7 @@ fn services_parts(
         offline,
         health: pinson::health::Health::for_tests(),
         shutdown: tokio::sync::watch::channel(false).0,
+        allowed_hosts: Default::default(),
     };
     (services, played_on)
 }
@@ -4122,6 +4123,7 @@ fn services_with_device() -> (Services, DeviceHub) {
         offline,
         health: pinson::health::Health::for_tests(),
         shutdown: tokio::sync::watch::channel(false).0,
+        allowed_hosts: Default::default(),
     };
     (services, hub)
 }
@@ -6323,4 +6325,217 @@ async fn search_history_remove_one_and_clear() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, body) = send(&app, "GET", "/api/search/history", None).await;
     assert_eq!(body, json!([]));
+}
+
+// ---------------------------------------------------------------------------
+// Cross-site requests: the Origin and Host checks.
+
+/// Sends a body-less request with the given headers and answers the status.
+async fn status_with(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> StatusCode {
+    let mut req = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    res.status()
+}
+
+#[tokio::test]
+async fn ws_upgrade_from_a_foreign_origin_is_403() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let app = app();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+
+    let mut req = format!("ws://{addr}/api/ws").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("origin", "https://evil.example".parse().unwrap());
+    match tokio_tungstenite::connect_async(req).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(res)) => {
+            assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        }
+        other => panic!("expected a 403, got {:?}", other.map(|(_, r)| r.status())),
+    }
+
+    // The web app's own page, served from the same host, still connects.
+    let mut req = format!("ws://{addr}/api/ws").into_client_request().unwrap();
+    req.headers_mut()
+        .insert("origin", format!("http://{addr}").parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    assert_eq!(next_json(&mut ws).await["type"], "state");
+}
+
+#[tokio::test]
+async fn post_from_a_foreign_origin_is_403() {
+    let app = app();
+    let host = ("host", "192.168.1.100:8082");
+    for origin in ["https://evil.example", "http://192.168.1.100:9999", "null"] {
+        let status = status_with(
+            &app,
+            "POST",
+            "/api/player/pause",
+            &[host, ("origin", origin)],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{origin}");
+    }
+    // The same request from Pinson's own page goes through.
+    let status = status_with(
+        &app,
+        "POST",
+        "/api/player/pause",
+        &[host, ("origin", "http://192.168.1.100:8082")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn the_403_says_why_in_json() {
+    let app = app();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/player/skip")
+        .header("host", "192.168.1.100:8082")
+        .header("origin", "https://evil.example")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        body["error"].as_str().unwrap().contains("evil.example"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_foreign_host_is_403_on_every_route() {
+    let app = app();
+    // DNS rebinding: an attacker's name resolved to the LAN address. No Origin is
+    // sent on a same-origin GET, so only the Host gives it away.
+    for (method, uri) in [
+        ("GET", "/api/backup"),
+        ("GET", "/api/state"),
+        ("POST", "/api/player/pause"),
+        ("GET", "/api/ws"),
+        ("GET", "/stream.mp3"),
+        ("GET", "/api/cast/stream/1"),
+    ] {
+        let status = status_with(&app, method, uri, &[("host", "evil.example:8082")]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn local_hosts_are_allowed() {
+    let app = app();
+    for host in [
+        "192.168.1.100:8082",
+        "192.168.1.100",
+        "127.0.0.1:8082",
+        "[::1]:8082",
+        "[fe80::1]",
+        "localhost:8082",
+        "LOCALHOST",
+        "geekom.local:8082",
+        "Pinson.Local.",
+    ] {
+        let status = status_with(&app, "GET", "/api/state", &[("host", host)]).await;
+        assert_eq!(status, StatusCode::OK, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn hosts_listed_in_allowed_hosts_pass() {
+    let mut s = services();
+    s.allowed_hosts = pinson::api::AllowedHosts::new(["Music.Example", "nas"]);
+    let app = app_from(s);
+    for host in ["music.example", "music.example:443", "nas:8082"] {
+        let status = status_with(&app, "GET", "/api/state", &[("host", host)]).await;
+        assert_eq!(status, StatusCode::OK, "{host}");
+    }
+    let status = status_with(&app, "GET", "/api/state", &[("host", "evil.example")]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Behind a TLS proxy that forwards to 127.0.0.1, the page's Origin names the
+    // allowed host and not the Host Pinson sees.
+    let status = status_with(
+        &app,
+        "POST",
+        "/api/player/pause",
+        &[
+            ("host", "127.0.0.1:8082"),
+            ("origin", "https://music.example"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn the_public_url_host_is_allowed() {
+    let mut s = services();
+    s.allowed_hosts = pinson::api::AllowedHosts::new(std::iter::empty::<&str>())
+        .with_public_url(Some("https://pinson.example:8443/"));
+    let app = app_from(s);
+    let status = status_with(
+        &app,
+        "GET",
+        "/api/state",
+        &[("host", "pinson.example:8443")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn requests_without_an_origin_still_work() {
+    let app = app();
+    // curl, the MQTT hub and the healthcheck send no Origin.
+    let status = status_with(
+        &app,
+        "POST",
+        "/api/player/pause",
+        &[("host", "192.168.1.100:8082")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let status = status_with(&app, "GET", "/healthz", &[("host", "127.0.0.1:8082")]).await;
+    assert_eq!(status, StatusCode::OK);
+    // A request with no Host at all is not from a browser.
+    let status = status_with(&app, "GET", "/api/state", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn cast_and_upnp_stream_fetches_still_work() {
+    let s = services();
+    let bytes = cast_bytes();
+    s.streams.set(Some(done_stream(1, 0, &bytes)));
+    let app = app_from(s);
+    // Renderers fetch with the LAN address as Host and no Origin.
+    let host = ("host", "192.168.1.100:8082");
+    let status = status_with(&app, "GET", "/api/cast/stream/1", &[host]).await;
+    assert_eq!(status, StatusCode::OK);
+    let status = status_with(&app, "HEAD", "/api/upnp/stream/1/song.mp3", &[host]).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_web_page_itself_is_not_checked() {
+    // Static files hold no data; the page has to load for the 403s to be explained.
+    let app = router(services()).merge(pinson::web::web_routes());
+    let status = status_with(&app, "GET", "/", &[("host", "evil.example")]).await;
+    assert_eq!(status, StatusCode::OK);
 }

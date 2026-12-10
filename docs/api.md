@@ -16,6 +16,15 @@ The server searches YouTube Music (songs, albums and playlists), keeps a "play n
 
 Errors: show the `error` text to the user, especially for 502.
 
+### Cross-site requests
+
+Every route on this page refuses requests that a foreign web page could send, with `403` and an `error` that says why:
+
+- **Host.** The `Host` header must be an IP address, `localhost`, a `.local` name, the host of `MUSIC_PUBLIC_URL`, or a name listed in `MUSIC_ALLOWED_HOSTS`. Any other name (DNS rebinding) gets `403`.
+- **Origin.** When a request carries an `Origin` header (browsers send one on every WebSocket and on POST, PUT and DELETE), it must name the same host and port as the `Host` header, or a host listed in `MUSIC_ALLOWED_HOSTS`. `Origin: null` gets `403`.
+
+Clients that are not browsers send no `Origin` and use the server's address, so curl, the MQTT hub and Cast or UPnP renderers are not affected. The web app's own files at `/` are not checked.
+
 ## Data shapes
 
 ### Song
