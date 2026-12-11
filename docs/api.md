@@ -614,7 +614,7 @@ Liveness probe for Docker and monitors. Spawns nothing: it takes the database lo
 
 ### GET /api/health
 
-Versions, the last playback check, the yt-dlp update state, the database check and the recent problems.
+Versions, the last playback check, the yt-dlp update state, disk use, the database check and the recent problems.
 
 ```json
 {
@@ -631,6 +631,14 @@ Versions, the last playback check, the yt-dlp update state, the database check a
     { "name": "deno", "version": null }
   ],
   "output": { "name": "Nidoo", "kind": "nidoo" },
+  "storage": {
+    "enabled": true,
+    "offlineBytes": 671088640,
+    "offlineLimitBytes": 21474836480,
+    "freeBytes": 128849018880,
+    "minFreeBytes": 2147483648,
+    "lowDisk": false
+  },
   "check": null,
   "broken": null,
   "database": { "problem": null, "newestSnapshot": "2026-12-09", "keep": 7 },
@@ -644,6 +652,7 @@ Versions, the last playback check, the yt-dlp update state, the database check a
 - `ytDlp.version` and `latest` are `null` when unknown (yt-dlp can't run, or PyPI can't be reached). `latest` comes from PyPI, cached for 6 hours. `managed` is true when Pinson runs its own updated copy instead of the configured `MUSIC_YT_DLP`.
 - `ytDlp.update` is one of `{"state":"idle"}`, `{"state":"running","startedAt"}`, `{"state":"done","version","at","switched"}` or `{"state":"failed","error","at","log":[...]}`. `log` holds the last 20 lines of the venv and pip output.
 - `tools` lists ffmpeg and deno; `version` is `null` when the tool isn't found. `output` is `null` when no output is chosen.
+- `storage` is the offline favorites' disk use: `enabled` is the "Keep on the server" switch, `offlineBytes` the saved files' size and `offlineLimitBytes` the cap (`MUSIC_OFFLINE_MAX_GB`, `null` for none). `freeBytes` is the free space on the disk holding the offline folder (`null` when unknown). Under `minFreeBytes` (2 GB), `lowDisk` is true and offline downloads are skipped with a warning in `problems` until space is freed.
 - `check` is the last result of `POST /api/health/check`, or `null` before the first one. Pinson also runs the check itself, see [Broken YouTube playback](#broken-youtube-playback).
 - `broken` is `{"error": "...", "since": "<RFC 3339>"}` while YouTube playback is broken, else `null`. `error` and `since` come from the first check that failed.
 - `database` is what Pinson found when it checked `pinson.db` at startup (`PRAGMA quick_check`). `problem` is `null` when the file is fine, else what SQLite reported; the problem is also logged as an error. `newestSnapshot` is the day (`YYYY-MM-DD`) of the newest nightly copy in `backups/` next to the database, or `null` when there is none. `keep` is `MUSIC_BACKUP_KEEP`, 0 when nightly copies are off. While `problem` is set, nightly copies are paused so the good ones are not pushed out. `database` is `null` before the check ran.

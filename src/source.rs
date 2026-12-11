@@ -74,24 +74,37 @@ const INFO_MAX_FILES: usize = 64;
 /// How long a background prepare may run.
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How often the info dir is swept while Pinson runs, so it never outgrows
+/// what is still valid even when no song is prepared for a long time.
+pub const INFO_SWEEP_EVERY: Duration = Duration::from_secs(3600);
+
 /// Removes stale info files from `dir`, then the oldest ones beyond `max`.
 fn sweep_info_dir(dir: &Path, ttl: Duration, max: usize) {
+    sweep_info_dir_at(dir, ttl, max, SystemTime::now());
+}
+
+/// [`sweep_info_dir`] as of `now`. Any stale file goes (yt-dlp may leave a
+/// partial one); the cap counts only `.info.json` files.
+fn sweep_info_dir_at(dir: &Path, ttl: Duration, max: usize, now: SystemTime) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.to_string_lossy().ends_with(".info.json") {
-            continue;
-        }
-        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+        let Ok(meta) = entry.metadata() else {
             continue;
         };
-        if is_fresh(modified, ttl) {
-            files.push((modified, path));
-        } else {
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if !is_fresh(modified, ttl, now) {
             let _ = std::fs::remove_file(&path);
+        } else if path.to_string_lossy().ends_with(".info.json") {
+            files.push((modified, path));
         }
     }
     if files.len() > max {
@@ -102,8 +115,24 @@ fn sweep_info_dir(dir: &Path, ttl: Duration, max: usize) {
     }
 }
 
-fn is_fresh(modified: SystemTime, ttl: Duration) -> bool {
-    modified.elapsed().map_or(true, |age| age < ttl)
+/// Sweeps `dir` every `every`, with `now` as the clock, until aborted.
+pub fn spawn_info_sweeper(
+    dir: PathBuf,
+    every: Duration,
+    now: impl Fn() -> SystemTime + Send + 'static,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(every).await;
+            sweep_info_dir_at(&dir, INFO_TTL, INFO_MAX_FILES, now());
+        }
+    })
+}
+
+/// Whether a file last written at `modified` is younger than `ttl` at `now`;
+/// a time in the future counts as fresh.
+fn is_fresh(modified: SystemTime, ttl: Duration, now: SystemTime) -> bool {
+    now.duration_since(modified).map_or(true, |age| age < ttl)
 }
 
 /// How long `open` waits for the first PCM bytes.
@@ -330,7 +359,7 @@ impl YtDlpFfmpegSource {
     fn fresh_info(&self, video_id: &str) -> Option<PathBuf> {
         let path = self.info_path(video_id)?;
         let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
-        is_fresh(modified, INFO_TTL).then_some(path)
+        is_fresh(modified, INFO_TTL, SystemTime::now()).then_some(path)
     }
 
     fn sweep(&self) {
@@ -1378,6 +1407,28 @@ mod tests {
         s.wait_for_prepare("bad00000000").await;
         assert!(!dir.info("bad00000000").exists());
         assert!(s.in_flight.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_hourly_sweep_drops_info_older_than_5_h() {
+        let dir = TempDir::new();
+        std::fs::write(dir.info("a"), "x").unwrap();
+        std::fs::write(dir.0.join("a.info.json.part"), "x").unwrap();
+        let start = SystemTime::now();
+        let clock = Arc::new(Mutex::new(start));
+        let now = {
+            let clock = clock.clone();
+            move || *clock.lock().unwrap()
+        };
+        let sweeper = spawn_info_sweeper(dir.0.clone(), INFO_SWEEP_EVERY, now);
+        *clock.lock().unwrap() = start + Duration::from_secs(4 * 3600);
+        tokio::time::sleep(INFO_SWEEP_EVERY + Duration::from_secs(1)).await;
+        assert!(dir.info("a").exists(), "4 h old info is still valid");
+        *clock.lock().unwrap() = start + INFO_TTL + Duration::from_secs(60);
+        tokio::time::sleep(INFO_SWEEP_EVERY).await;
+        assert!(!dir.info("a").exists(), "the next hourly sweep drops it");
+        assert!(!dir.0.join("a.info.json.part").exists());
+        sweeper.abort();
     }
 
     #[test]

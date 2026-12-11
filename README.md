@@ -184,7 +184,7 @@ You can also put these variables in a `.env` file in the folder you start Pinson
 | `--yt-dlp-auto-update` | `MUSIC_YT_DLP_AUTO_UPDATE` | off | When YouTube playback breaks, update `yt-dlp` as the Health page would, without waiting for a tap. At most once every 6 hours. `1`, `true`, `yes` or `on` turn it on. |
 | `--loudness` | `MUSIC_LOUDNESS` | `-14` | Target loudness in LUFS, from -30 to -5; `off` turns it off. Songs keep their own dynamics, and playback is about 4 to 6 dB quieter than without it. |
 | `--offline-dir` | `MUSIC_OFFLINE_DIR` | `offline/` next to the database | Directory for cached favorites. Relative paths are resolved from the working directory. |
-| `--offline-max-gb` | `MUSIC_OFFLINE_MAX_GB` | `20` | Most gigabytes of favorites kept on the server's disk when "Keep on the server" is on. When the saved songs reach it, downloading stops. `0` means no limit. |
+| `--offline-max-gb` | `MUSIC_OFFLINE_MAX_GB` | `20` | Most gigabytes of favorites kept on the server's disk when "Keep on the server" is on. When the saved songs reach it, downloading stops. `0` means no limit. Downloads also wait while the disk has under 2 GB free; the Health page shows both. |
 | `--ytm-cookie-file` | `MUSIC_YTM_COOKIE_FILE` | unset | Browser cookie file for YouTube Music search. Use it if anonymous search fails. |
 | `--engine` | `MUSIC_ENGINE` | unset: choose in the web app | Startup output: `nidoo` (speakers through nidoo-sound), `snapcast`, `chromecast`, `upnp`, `airplay`, `stream`, `local` (this computer's sound card) or `log` (log calls only, no sound). |
 | `--db` | `MUSIC_DB` | `pinson.db` | SQLite file holding favorites, playlists, play history and settings. Relative paths are resolved from the working directory. |

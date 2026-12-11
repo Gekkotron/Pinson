@@ -46,6 +46,10 @@ roxmltree = "0.21.2"
 socket2 = { version = "0.6", features = ["all"] }
 if-addrs = "0.15"
 
+[target.'cfg(unix)'.dependencies]
+# statvfs, for the free disk space the offline downloads need.
+libc = "0.2"
+
 [features]
 default = ["local-audio"]
 # This computer output: plays on the server's sound card.

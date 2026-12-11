@@ -12,6 +12,7 @@ use tokio::sync::watch;
 
 use crate::errlog::{ErrorLog, LogEntry};
 use crate::history::History;
+use crate::offline::Storage;
 use crate::snapshots::{DatabaseView, Snapshots};
 use crate::source::YtDlpFfmpegSource;
 use crate::ytdlp::{UpdateState, YtDlp, tool_version};
@@ -90,6 +91,7 @@ pub struct Report {
     yt_dlp: YtDlpView,
     tools: Vec<ToolView>,
     output: Option<OutputSummary>,
+    storage: Storage,
     check: Option<CheckResult>,
     /// Set while YouTube playback is broken.
     broken: Option<Broken>,
@@ -265,8 +267,9 @@ impl Health {
         ToolView { name, version }
     }
 
-    /// Everything the page shows; `output` is the current output, if any.
-    pub async fn report(&self, output: Option<OutputSummary>) -> Report {
+    /// Everything the page shows; `output` is the current output, if any,
+    /// and `storage` the offline favorites' disk use.
+    pub async fn report(&self, output: Option<OutputSummary>, storage: Storage) -> Report {
         let (info, ffmpeg, deno) = tokio::join!(
             self.inner.ytdlp.info(),
             self.tool("ffmpeg", &self.inner.ffmpeg, "-version"),
@@ -292,6 +295,7 @@ impl Health {
             },
             tools: vec![ffmpeg, deno],
             output,
+            storage,
             check: self.inner.last_check.lock().unwrap().clone(),
             broken: self.broken(),
             database: self.database(),
@@ -369,7 +373,15 @@ mod tests {
         let health = health_with(&YtDlpBin::from(broken.clone()));
         let history = History::new(Db::in_memory());
         health.check(&history).await;
-        let report = serde_json::to_value(health.report(None).await).unwrap();
+        let storage = Storage {
+            enabled: false,
+            offline_bytes: 0,
+            offline_limit_bytes: None,
+            free_bytes: None,
+            min_free_bytes: 0,
+            low_disk: false,
+        };
+        let report = serde_json::to_value(health.report(None, storage).await).unwrap();
         assert!(
             report["broken"]["error"]
                 .as_str()

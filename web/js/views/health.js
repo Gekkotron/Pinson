@@ -1,10 +1,10 @@
-// Health (`#/health`): playback check, yt-dlp version + update, server facts, database check + nightly copies, recent problems, backup.
+// Health (`#/health`): playback check, yt-dlp version + update, server facts, disk use, database check + nightly copies, recent problems, backup.
 // The server does the checking and updating; this page paints GET /api/health and polls while an update runs.
 
 import { BACKUP_URL, health, healthCheck, restoreBackup, updateYtDlp } from '../api.js';
 import { restoreSummary } from '../backup-format.js';
 import { formatVersion } from '../build-check.js';
-import { databaseLines, formatUptime, isNewer, relativeTime } from '../health-format.js';
+import { databaseLines, formatUptime, isNewer, relativeTime, storageRows } from '../health-format.js';
 import { icon } from '../icons.js';
 import { connectInfo } from '../mcp-connect.js';
 import { h, toast } from '../ui.js';
@@ -181,6 +181,15 @@ export function renderHealth(el) {
     );
   }
 
+  function storageCard() {
+    return card(
+      'Storage',
+      ...storageRows(data.storage).map((r) =>
+        row(r.label, h('span', { class: r.bad ? 'health-bad' : '', text: r.value }), r.note && h('div', { class: 'health-muted', text: r.note })),
+      ),
+    );
+  }
+
   /** The startup check of pinson.db and its nightly copies in backups/; null before the check ran. */
   function databaseCard() {
     if (!data.database) return null;
@@ -232,7 +241,7 @@ export function renderHealth(el) {
     const damaged = database && data.database.problem;
     // A damaged database comes first: it is the one thing on the page that loses data.
     body.replaceChildren(
-      ...[damaged && database, checkCard(), ytDlpCard(), serverCard(), !damaged && database, problemsCard(), connect, backup].filter(Boolean),
+      ...[damaged && database, checkCard(), ytDlpCard(), serverCard(), storageCard(), !damaged && database, problemsCard(), connect, backup].filter(Boolean),
     );
   }
 

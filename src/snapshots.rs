@@ -386,7 +386,15 @@ mod tests {
         let view = health.database().unwrap();
         assert_eq!(view.problem, problem);
         assert_eq!(view.newest_snapshot.as_deref(), Some("2026-12-09"));
-        let report = serde_json::to_value(health.report(None).await).unwrap();
+        let storage = crate::offline::Storage {
+            enabled: false,
+            offline_bytes: 0,
+            offline_limit_bytes: None,
+            free_bytes: None,
+            min_free_bytes: 0,
+            low_disk: false,
+        };
+        let report = serde_json::to_value(health.report(None, storage).await).unwrap();
         assert_eq!(report["database"]["problem"], problem.unwrap());
         assert_eq!(report["database"]["newestSnapshot"], "2026-12-09");
         assert_eq!(report["database"]["keep"], 7);
