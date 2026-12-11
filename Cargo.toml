@@ -44,7 +44,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 mdns-sd = "0.21"
 roxmltree = "0.21.2"
 socket2 = { version = "0.6", features = ["all"] }
-if-addrs = "0.15"
+if-addrs = "0.16"
 
 [target.'cfg(unix)'.dependencies]
 # statvfs, for the free disk space the offline downloads need.
