@@ -13,7 +13,7 @@ use ytmapi_rs::auth::{AuthToken, BrowserToken};
 use ytmapi_rs::common::{SearchSuggestion, SuggestionType, TextRun, Thumbnail, YoutubeID};
 use ytmapi_rs::parse::SearchResultSong;
 use ytmapi_rs::query::search::SongsFilter;
-use ytmapi_rs::query::{Query, SearchQuery};
+use ytmapi_rs::query::{GetSearchSuggestionsQuery, Query, SearchQuery};
 
 use crate::artwork::upscale;
 use crate::song::{Song, parse_duration};
@@ -96,15 +96,9 @@ pub struct Suggestion {
 /// Predictions only, in YouTube Music's order: drops history items, blank
 /// ones and repeats, and keeps at most [`MAX_SUGGESTIONS`].
 pub fn to_suggestions(found: &[SearchSuggestion]) -> Vec<Suggestion> {
-    let mut out: Vec<Suggestion> = Vec::new();
-    for item in found {
-        if out.len() >= MAX_SUGGESTIONS {
-            break;
-        }
-        if matches!(item.suggestion_type, SuggestionType::History) {
-            continue;
-        }
-        let runs: Vec<SuggestionRun> = item
+    pick_suggestions(found.iter().map(|item| {
+        let history = matches!(item.suggestion_type, SuggestionType::History);
+        let runs = item
             .runs
             .iter()
             .map(|run| match run {
@@ -118,6 +112,22 @@ pub fn to_suggestions(found: &[SearchSuggestion]) -> Vec<Suggestion> {
                 },
             })
             .collect();
+        (history, runs)
+    }))
+}
+
+/// [`to_suggestions`]'s rules, for `(is history, runs)` items.
+fn pick_suggestions(
+    items: impl IntoIterator<Item = (bool, Vec<SuggestionRun>)>,
+) -> Vec<Suggestion> {
+    let mut out: Vec<Suggestion> = Vec::new();
+    for (history, runs) in items {
+        if out.len() >= MAX_SUGGESTIONS {
+            break;
+        }
+        if history {
+            continue;
+        }
         let text: String = runs.iter().map(|r| r.text.as_str()).collect();
         if text.trim().is_empty() || out.iter().any(|s| s.text == text) {
             continue;
@@ -125,6 +135,48 @@ pub fn to_suggestions(found: &[SearchSuggestion]) -> Vec<Suggestion> {
         out.push(Suggestion { text, runs });
     }
     out
+}
+
+/// Reads suggestions from a raw response in either of YouTube Music's
+/// layouts: `searchSuggestionsSectionRenderer` sections (the one `ytmapi-rs`
+/// 0.3.3 reads), or the `musicShelfRenderer` inside a `sectionListRenderer`
+/// that some visitors get since December 2026. Song and artist cards next to
+/// the suggestions are skipped. `None` when the page has neither layout, so
+/// the next layout change still fails loudly.
+pub(crate) fn suggestions_from_page(page: &Value) -> Option<Vec<Suggestion>> {
+    let sections = page.get("contents")?.as_array()?;
+    let old = sections.iter().filter_map(|s| {
+        s.pointer("/searchSuggestionsSectionRenderer/contents")?
+            .as_array()
+    });
+    let new = sections
+        .iter()
+        .filter_map(|s| s.pointer("/sectionListRenderer/contents")?.as_array())
+        .flatten()
+        .filter_map(|s| s.pointer("/musicShelfRenderer/contents")?.as_array());
+    let lists: Vec<&Vec<Value>> = old.chain(new).collect();
+    if lists.is_empty() {
+        return None;
+    }
+    let items = lists.into_iter().flatten().filter_map(|item| {
+        let (history, renderer) = match item.get("searchSuggestionRenderer") {
+            Some(r) => (false, r),
+            None => (true, item.get("historySuggestionRenderer")?),
+        };
+        let runs = renderer
+            .pointer("/suggestion/runs")?
+            .as_array()?
+            .iter()
+            .filter_map(|run| {
+                Some(SuggestionRun {
+                    text: run.get("text")?.as_str()?.to_owned(),
+                    bold: run.get("bold").and_then(Value::as_bool).unwrap_or(false),
+                })
+            })
+            .collect();
+        Some((history, runs))
+    });
+    Some(pick_suggestions(items))
 }
 
 #[async_trait]
@@ -191,11 +243,33 @@ impl Searcher for YtmSearcher {
     }
 
     async fn suggestions(&self, query: &str) -> anyhow::Result<Vec<Suggestion>> {
-        let found = match self.client().await? {
-            Client::Anonymous(yt) => yt.get_search_suggestions(query).await?,
-            Client::Browser(yt) => yt.get_search_suggestions(query).await?,
-        };
-        Ok(to_suggestions(&found))
+        match self.client().await? {
+            Client::Anonymous(yt) => suggestions_for(&yt, query).await,
+            Client::Browser(yt) => suggestions_for(&yt, query).await,
+        }
+    }
+}
+
+/// Autocomplete for `query`. `ytmapi-rs` 0.3.3 knows only one layout of the
+/// answer, and YouTube Music sends some visitors another, so every query of
+/// such a session failed (T-588). When `ytmapi-rs` rejects the page, read it
+/// with [`suggestions_from_page`].
+async fn suggestions_for<A: AuthToken>(
+    yt: &YtMusic<A>,
+    query: &str,
+) -> anyhow::Result<Vec<Suggestion>> {
+    let query = GetSearchSuggestionsQuery::new(query);
+    let json = yt.raw_json_query(query.clone()).await?;
+    match ytmapi_rs::process_json::<_, A>(json.clone(), query) {
+        Ok(found) => Ok(to_suggestions(&found)),
+        Err(e) => {
+            let page: Value = serde_json::from_str(&json).unwrap_or_default();
+            let Some(found) = suggestions_from_page(&page) else {
+                return Err(e.into());
+            };
+            tracing::debug!("ytmapi-rs rejected a suggestions page, read it leniently: {e}");
+            Ok(found)
+        }
     }
 }
 
@@ -414,6 +488,147 @@ mod tests {
         let raw = "AC/DC & <b>\"x\"";
         let got = to_suggestions(&[plain(raw)]);
         assert_eq!(got[0].text, raw);
+    }
+
+    /// A `searchSuggestionRenderer` item, as YouTube Music sends it.
+    fn suggestion_item(kind: &str, typed: &str, rest: &str) -> Value {
+        serde_json::json!({ kind: {
+            "suggestion": { "runs": [{ "text": typed, "bold": true }, { "text": rest }] },
+            "navigationEndpoint": { "searchEndpoint": { "query": format!("{typed}{rest}") } },
+            "icon": { "iconType": "SEARCH" },
+        }})
+    }
+
+    /// A song card, as YouTube Music puts them after the suggestions.
+    fn card() -> Value {
+        serde_json::json!({ "musicResponsiveListItemRenderer": { "flexColumns": [] } })
+    }
+
+    fn predictions(typed: &str, rests: &[&str]) -> Vec<Value> {
+        rests
+            .iter()
+            .map(|rest| suggestion_item("searchSuggestionRenderer", typed, rest))
+            .collect()
+    }
+
+    /// The layout `ytmapi-rs` 0.3.3 reads: suggestions in the first
+    /// `searchSuggestionsSectionRenderer`, cards in the second.
+    fn old_layout_page(items: Vec<Value>) -> Value {
+        serde_json::json!({
+            "responseContext": {},
+            "contents": [
+                { "searchSuggestionsSectionRenderer": { "contents": items } },
+                { "searchSuggestionsSectionRenderer": { "contents": [card(), card()] } },
+            ],
+        })
+    }
+
+    /// The layout some visitors get since December 2026 (T-588): one
+    /// `sectionListRenderer` whose shelf holds the suggestions, then cards.
+    fn new_layout_page(items: Vec<Value>) -> Value {
+        let mut shelf = items;
+        shelf.extend([card(), card()]);
+        serde_json::json!({
+            "responseContext": {},
+            "contents": [{ "sectionListRenderer": { "contents": [
+                { "musicShelfRenderer": {
+                    "contents": shelf,
+                    "shelfDivider": { "musicShelfDividerRenderer": {} },
+                }},
+            ]}}],
+        })
+    }
+
+    fn texts(got: &[Suggestion]) -> Vec<&str> {
+        got.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    const EDDY: [&str; 6] = [
+        " pretto",
+        " pretto sous influence",
+        " pretto kid",
+        " pretto fete de trop",
+        " pretto yseult",
+        " pretto album",
+    ];
+
+    #[test]
+    fn ytmapi_rejects_the_new_suggestions_layout() {
+        // The reason for `suggestions_from_page`: drop it once this fails.
+        let page = new_layout_page(predictions("eddy de", &EDDY)).to_string();
+        let query = GetSearchSuggestionsQuery::new("eddy de");
+        let parsed = ytmapi_rs::process_json::<_, NoAuthToken>(page, query);
+        assert!(parsed.is_err(), "{parsed:?}");
+    }
+
+    #[test]
+    fn suggestions_are_read_from_the_new_layout() {
+        let got = suggestions_from_page(&new_layout_page(predictions("eddy de", &EDDY)))
+            .expect("new layout");
+        assert_eq!(
+            texts(&got),
+            [
+                "eddy de pretto",
+                "eddy de pretto sous influence",
+                "eddy de pretto kid",
+                "eddy de pretto fete de trop",
+                "eddy de pretto yseult",
+            ]
+        );
+        assert_eq!(
+            got[0].runs,
+            vec![
+                SuggestionRun {
+                    text: "eddy de".into(),
+                    bold: true
+                },
+                SuggestionRun {
+                    text: " pretto".into(),
+                    bold: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn suggestions_are_read_from_the_old_layout() {
+        let mut items = vec![suggestion_item(
+            "historySuggestionRenderer",
+            "e",
+            "arlier search",
+        )];
+        items.extend(predictions("e", &["minem", "d sheeran"]));
+        let got = suggestions_from_page(&old_layout_page(items)).expect("old layout");
+        assert_eq!(texts(&got), ["eminem", "ed sheeran"]);
+    }
+
+    #[test]
+    fn suggestions_page_drops_history_in_the_new_layout() {
+        let mut items = predictions("da", &["ft punk"]);
+        items.insert(
+            0,
+            suggestion_item("historySuggestionRenderer", "da", "lida"),
+        );
+        let got = suggestions_from_page(&new_layout_page(items)).expect("new layout");
+        assert_eq!(texts(&got), ["daft punk"]);
+    }
+
+    #[test]
+    fn suggestions_page_with_no_suggestions_is_empty() {
+        let got = suggestions_from_page(&new_layout_page(Vec::new())).expect("new layout");
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn unknown_suggestions_layout_is_not_read() {
+        // Neither layout: the caller keeps the `ytmapi-rs` error.
+        assert_eq!(suggestions_from_page(&serde_json::json!({})), None);
+        let other = serde_json::json!({ "contents": [{ "somethingNew": { "contents": [] } }] });
+        assert_eq!(suggestions_from_page(&other), None);
+        let no_shelf = serde_json::json!({ "contents": [{ "sectionListRenderer": {
+            "contents": [{ "itemSectionRenderer": {} }],
+        }}]});
+        assert_eq!(suggestions_from_page(&no_shelf), None);
     }
 
     #[tokio::test]
