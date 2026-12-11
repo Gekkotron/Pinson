@@ -147,7 +147,7 @@ async fn sigterm_stops_in_time_and_kills_every_child() {
         .header("content-type", "application/json")
         .body(
             serde_json::json!({ "songs": [{
-            "videoId": "endless",
+            "videoId": "endlessSong",
             "title": "Endless",
             "artists": "Test",
             "album": null,
