@@ -35,6 +35,8 @@ use pinson::playlists::Playlists;
 use pinson::radio::{RADIO_TTL, Radio, RadioCache};
 use pinson::search::YtmSearcher;
 use pinson::setup::{self, Checks, Severity, SystemProbe};
+use pinson::shutdown;
+use pinson::snapshots::{self, Snapshots};
 use pinson::source::{INFO_SWEEP_EVERY, YtDlpFfmpegSource, spawn_info_sweeper};
 use pinson::ytdlp::{PYPI_URL, YtDlp, YtDlpBin, managed_dir};
 
@@ -69,11 +71,29 @@ fn main() -> anyhow::Result<()> {
     if dotenv {
         tracing::info!("loaded settings from .env");
     }
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .context("starting the async runtime")?
-        .block_on(run(cfg, errors))
+        .context("starting the async runtime")?;
+    let (clock, expired) =
+        shutdown::deadline(shutdown::GRACE, shutdown::HARD_EXIT, shutdown::hard_exit);
+    let result = runtime.block_on(async {
+        tokio::select! {
+            result = run(cfg, errors, clock) => result,
+            () = expired.wait() => {
+                tracing::warn!(
+                    "not stopped {} s after the signal (running: {}): stopping anyway",
+                    shutdown::GRACE.as_secs(),
+                    shutdown::still_running()
+                );
+                Ok(())
+            }
+        }
+    });
+    // Drops every task left, which kills their child processes; a task stuck
+    // in blocking code can't hold the exit past this.
+    runtime.shutdown_timeout(shutdown::DROP_TASKS);
+    result
 }
 
 /// An empty `<temp dir>/pinson-info` for saved song info (swept hourly while
@@ -93,7 +113,7 @@ fn fresh_info_dir() -> Option<std::path::PathBuf> {
     }
 }
 
-async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
+async fn run(cfg: Config, errors: ErrorLog, deadline: shutdown::Clock) -> anyhow::Result<()> {
     tracing::info!("{}", cfg.summary());
     // Before the database opens, so a bad setup stops here with one clear line.
     let problems = setup::check(&Checks::from_config(&cfg), &SystemProbe).await;
@@ -104,7 +124,14 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
         anyhow::bail!("{}", fatal.message);
     }
     let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let db = Db::open(&cfg.db)?;
+    let snapshots = Snapshots::new(&cfg.db, cfg.backup_keep);
+    let db = Db::open(&cfg.db).map_err(|e| match snapshots.newest() {
+        Some((_, copy)) => e.context(format!(
+            "the newest nightly copy is {}; see Restore from a nightly copy in the README",
+            copy.display()
+        )),
+        None => e,
+    })?;
     let hidden = pinson::hidden::Hidden::open(db.clone())?;
     let report = import_json_once(&db, &cfg.favorites_file, &cfg.playlists_file)?;
     if !report.already_done {
@@ -160,6 +187,25 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
         cfg.ffmpeg.clone(),
         "deno".into(),
     );
+    // A damaged file holds back the nightly copies, so the good ones are not pushed out.
+    let db_problem = snapshots::check_at_startup(&db, &snapshots, &health);
+    let nightly = match (cfg.backup_keep, &db_problem) {
+        (0, _) => {
+            tracing::info!("backups: off");
+            None
+        }
+        (_, Some(_)) => {
+            tracing::warn!("backups: paused until the database check passes");
+            None
+        }
+        (keep, None) => {
+            tracing::info!(
+                "backups: nightly in {} (keep {keep})",
+                snapshots.dir().display()
+            );
+            Some(snapshots.spawn(|| chrono::Local::now().date_naive()))
+        }
+    };
     match cfg.loudness {
         Some(target) => tracing::info!("loudness: {target} LUFS"),
         None => tracing::info!("loudness: off"),
@@ -279,6 +325,7 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
     let follows = Follows::new(db.clone(), searcher.clone(), REFRESH_PAUSE);
     let refresher = spawn_refresher(follows.clone(), REFRESH_INTERVAL);
 
+    let shutdown_db = db.clone();
     let (shutdown, _) = tokio::sync::watch::channel(false);
     let stop = shutdown.clone();
     let released = outputs.clone();
@@ -304,6 +351,8 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
         offline,
         health,
         shutdown,
+        allowed_hosts: pinson::api::AllowedHosts::new(&cfg.allowed_hosts)
+            .with_public_url(cfg.public_url.as_deref()),
     };
     let mqtt = cfg.mqtt()?.map(|m| {
         tracing::info!("mqtt: {}:{} root {}", m.host, m.port, m.root);
@@ -316,7 +365,8 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
     );
     let app = pinson::api::router(services.clone())
         .merge(pinson::mcp::router(services))
-        .merge(pinson::web::web_routes());
+        .merge(pinson::web::web_routes())
+        .layer(axum::middleware::from_fn(shutdown::count_requests));
     let addr = SocketAddr::new(cfg.bind, cfg.port);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
@@ -328,6 +378,8 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
+            tracing::info!("stopping");
+            deadline.start();
             // Ends the stream bodies (/stream.mp3, Cast and device songs), which would
             // otherwise hold this up.
             stop.send_replace(true);
@@ -339,6 +391,12 @@ async fn run(cfg: Config, errors: ErrorLog) -> anyhow::Result<()> {
         m.shutdown().await;
     }
     refresher.abort();
+    if let Some(nightly) = nightly {
+        nightly.abort();
+    }
+    if let Err(e) = tokio::task::spawn_blocking(move || shutdown_db.optimize()).await? {
+        tracing::warn!("PRAGMA optimize failed: {e:#}");
+    }
     tracing::info!("stopped");
     Ok(())
 }

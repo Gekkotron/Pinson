@@ -247,6 +247,17 @@ impl Db {
         }
     }
 
+    /// `PRAGMA quick_check`: `Err` with what SQLite found when the file is damaged.
+    pub fn quick_check(&self) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        quick_check(&conn)
+    }
+
+    /// `PRAGMA optimize`, for shutdown: refreshes the query planner's statistics.
+    pub fn optimize(&self) -> anyhow::Result<()> {
+        self.with(|c| c.execute_batch("PRAGMA optimize;"))
+    }
+
     pub fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
         self.with(|c| {
             let mut stmt = c.prepare("SELECT value FROM settings WHERE key = ?1")?;
@@ -272,6 +283,23 @@ impl Db {
             )
             .map(|_| ())
         })
+    }
+}
+
+/// `PRAGMA quick_check` on `conn`: `Err` with SQLite's findings (at most 10 lines) when
+/// the file is damaged, or the error that stopped the check.
+pub(crate) fn quick_check(conn: &Connection) -> Result<(), String> {
+    let found = conn
+        .prepare("PRAGMA quick_check(10)")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()
+        })
+        .map_err(|e| e.to_string())?;
+    match found.as_slice() {
+        [ok] if ok == "ok" => Ok(()),
+        [] => Err("the check returned nothing".to_owned()),
+        lines => Err(lines.join("; ")),
     }
 }
 

@@ -5,6 +5,7 @@ pub mod browser;
 pub mod cast;
 pub mod discovery;
 pub mod fake;
+pub(crate) mod lan;
 pub mod local;
 pub mod manager;
 pub mod renderer;
@@ -344,12 +345,14 @@ impl DefaultOutputs {
                 .filter(|a| !a.is_empty()))
             .ok_or_else(|| CAST_EXPECTED.to_string())?;
         let (address, discovered_name) = if validate_host_port(raw).is_ok() {
+            lan::check_host_port(raw)?;
             (raw.to_string(), None)
         } else if let Some(d) = self.discovery.cast(raw) {
             (d.id, Some(d.name))
         } else if let Some(id) = normalize_cast_id(raw) {
             (id, None)
         } else if bare_host(raw) {
+            lan::check_literal(raw)?;
             (format!("{raw}:{CAST_PORT}"), None)
         } else if raw.chars().count() <= CAST_NAME_MAX {
             (raw.to_string(), None)
@@ -396,20 +399,22 @@ impl DefaultOutputs {
             .ok_or_else(|| UPNP_EXPECTED.to_string())?;
         // `typed_name`: a friendly name not found on the network (yet), e.g. at startup
         // before the first SSDP round; it is the label unless the choice has one.
-        let (address, discovered_name, typed_name) =
-            if raw.starts_with("http://") || raw.starts_with("https://") {
-                (raw.to_string(), None, None)
-            } else if let Some(d) = self.discovery.renderer(raw) {
-                (d.udn, Some(d.name), None)
-            } else if let Some(udn) = raw.strip_prefix("uuid:").filter(|u| !u.is_empty()) {
-                (udn.to_string(), None, None)
-            } else if raw.chars().count() <= UPNP_NAME_MAX {
-                (raw.to_string(), None, Some(raw))
-            } else {
-                return Err(format!(
-                    "a renderer name has at most {UPNP_NAME_MAX} characters"
-                ));
-            };
+        let (address, discovered_name, typed_name) = if raw.contains("://") {
+            // Fetched by Pinson: only from the local network (checked again, names
+            // resolved, when it is fetched).
+            upnp::check_description_url(raw)?;
+            (raw.to_string(), None, None)
+        } else if let Some(d) = self.discovery.renderer(raw) {
+            (d.udn, Some(d.name), None)
+        } else if let Some(udn) = raw.strip_prefix("uuid:").filter(|u| !u.is_empty()) {
+            (udn.to_string(), None, None)
+        } else if raw.chars().count() <= UPNP_NAME_MAX {
+            (raw.to_string(), None, Some(raw))
+        } else {
+            return Err(format!(
+                "a renderer name has at most {UPNP_NAME_MAX} characters"
+            ));
+        };
         let label = |s: &str| -> Option<String> {
             let label: String = s.trim().chars().take(CAST_LABEL_MAX).collect();
             let label = label.trim();
@@ -445,6 +450,7 @@ impl DefaultOutputs {
         let (address, discovered_name, typed_name) = if let Some(d) = self.discovery.airplay(raw) {
             (d.id, Some(d.name), None)
         } else if validate_host_port(raw).is_ok() || bare_host(raw) {
+            lan::check_host_port(raw)?;
             // A bare host stays bare: the connector picks the port.
             (raw.to_string(), None, None)
         } else if raw.chars().count() <= AIRPLAY_NAME_MAX {
@@ -721,6 +727,7 @@ impl OutputFactory for DefaultOutputs {
             OutputKind::Nidoo => {
                 let address = choice.address.unwrap_or_else(|| self.nidoo_sound.clone());
                 validate_host_port(&address)?;
+                lan::check_host_port(&address)?;
                 Ok(OutputChoice {
                     kind: OutputKind::Nidoo,
                     address: Some(address),
@@ -730,6 +737,7 @@ impl OutputFactory for DefaultOutputs {
             OutputKind::Snapcast => {
                 let address = choice.address.unwrap_or_else(|| self.snapcast_default());
                 validate_host_port(&address)?;
+                lan::check_host_port(&address)?;
                 Ok(OutputChoice {
                     kind: OutputKind::Snapcast,
                     address: Some(address),
@@ -1587,6 +1595,49 @@ mod tests {
             let r = o.resolve(upnp_choice(Some(&key))).unwrap();
             assert_eq!(r.address.as_deref(), Some(udn.as_str()), "{key}");
             assert_eq!(r.name.as_deref(), Some(name.as_str()), "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn typed_addresses_stay_on_the_lan() {
+        let o = outputs();
+        let choice = |kind, address: &str| OutputChoice {
+            kind,
+            address: Some(address.into()),
+            name: None,
+        };
+        let not_lan = "isn't on the local network";
+        for (kind, address) in [
+            (OutputKind::Upnp, "http://169.254.169.254/latest/meta-data/"),
+            (OutputKind::Upnp, "http://93.184.216.34:49152/d.xml"),
+            (OutputKind::Upnp, "https://[2001:4860:4860::8888]/d.xml"),
+            (OutputKind::Chromecast, "8.8.8.8"),
+            (OutputKind::Chromecast, "169.254.169.254:80"),
+            (OutputKind::Airplay, "1.1.1.1:7000"),
+            (OutputKind::Airplay, "[2001:db8::1]:7000"),
+            (OutputKind::Nidoo, "8.8.8.8:4953"),
+            (OutputKind::Snapcast, "169.254.169.254:1704"),
+        ] {
+            let err = o.resolve(choice(kind, address)).unwrap_err();
+            assert!(err.contains(not_lan), "{kind:?} {address}: {err}");
+        }
+        assert_eq!(
+            o.resolve(choice(OutputKind::Upnp, "ftp://10.0.0.5/d.xml")),
+            Err("ftp://10.0.0.5/d.xml isn't an http or https URL".to_string())
+        );
+        for (kind, address) in [
+            (OutputKind::Upnp, "http://192.168.1.20:49152/d.xml"),
+            (OutputKind::Upnp, "http://tv.local:49152/d.xml"),
+            (OutputKind::Chromecast, "10.0.0.5:8009"),
+            (OutputKind::Chromecast, "cast.local"),
+            (OutputKind::Airplay, "[fe80::1]:7000"),
+            (OutputKind::Nidoo, "nidoo.local:4953"),
+            (OutputKind::Snapcast, "127.0.0.1:1704"),
+        ] {
+            assert!(
+                o.resolve(choice(kind, address)).is_ok(),
+                "{kind:?} {address}"
+            );
         }
     }
 

@@ -8,7 +8,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 
-use super::{ApiError, ApiResult, Services, json_body};
+use super::{ApiError, ApiResult, Services, check_video_id, json_body};
 use crate::autoplay::{Repeat, set_autoplay_enabled, set_crossfade_secs, set_repeat_mode};
 use crate::equaliser::{EqSettings, set_eq_settings};
 use crate::offline::OfflineStatus;
@@ -179,9 +179,7 @@ pub(super) async fn autoplay_play(
     body: Result<Json<SuggestionBody>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     let body = json_body(body)?;
-    if body.video_id.trim().is_empty() {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "videoId is blank".into()));
-    }
+    check_video_id(&body.video_id)?;
     if app.player.play_suggestion(body.video_id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {

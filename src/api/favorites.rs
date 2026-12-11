@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::playlists::OrderBody;
-use super::{ApiError, ApiResult, Services, json_body, song_payload};
+use super::{ApiError, ApiResult, Services, check_video_id, json_body, song_payload};
 use crate::song::Song;
 
 pub(super) async fn favorites_list(State(app): State<Services>) -> Json<Value> {
@@ -22,12 +22,8 @@ pub(super) async fn favorite_add(
     body: Result<Json<Song>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     let Json(song) = body.map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.body_text()))?;
-    if song.video_id.trim().is_empty() || video_id.trim().is_empty() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "videoId must not be blank".into(),
-        ));
-    }
+    check_video_id(&song.video_id)?;
+    check_video_id(&video_id)?;
     if song.video_id != video_id {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -75,12 +71,7 @@ pub(super) async fn hidden_song_add(
 ) -> ApiResult<Json<Value>> {
     let Json(HideSongBody { song }) =
         body.map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.body_text()))?;
-    if song.video_id.trim().is_empty() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "videoId must not be blank".into(),
-        ));
-    }
+    check_video_id(&song.video_id)?;
     app.hidden.hide_song(song)?;
     hidden_changed(&app).await
 }

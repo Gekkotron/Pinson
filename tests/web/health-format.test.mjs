@@ -1,7 +1,7 @@
 // Run with: node --test tests/web/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatUptime, isNewer, relativeTime, storageRows } from '../../web/js/health-format.js';
+import { databaseLines, formatUptime, isNewer, relativeTime, storageRows } from '../../web/js/health-format.js';
 
 const now = Date.parse('2026-11-23T12:00:00Z');
 const ago = (secs) => new Date(now - secs * 1000).toISOString();
@@ -60,4 +60,24 @@ test('storage rows flag a nearly full disk', () => {
     note: 'Under 2 GB: offline downloads wait until space is freed.',
   });
   assert.deepEqual(storageRows(undefined), []);
+});
+
+test('database card lines', () => {
+  assert.deepEqual(databaseLines({ problem: null, newestSnapshot: '2026-12-09', keep: 7 }), {
+    ok: true,
+    check: 'Passed at startup',
+    snapshots: 'Newest 2026-12-09, keeps the last 7',
+  });
+  assert.deepEqual(databaseLines({ problem: 'Page 12: btreeInitPage() returns error code 11', newestSnapshot: null, keep: 7 }), {
+    ok: false,
+    check: 'Damaged: Page 12: btreeInitPage() returns error code 11',
+    snapshots: 'None yet, keeps the last 7',
+  });
+  assert.deepEqual(databaseLines({ problem: null, newestSnapshot: '2026-12-01', keep: 0 }), {
+    ok: true,
+    check: 'Passed at startup',
+    snapshots: 'Off (newest 2026-12-01)',
+  });
+  assert.equal(databaseLines({ problem: null, newestSnapshot: null, keep: 0 }).snapshots, 'Off');
+  assert.equal(databaseLines({ problem: null, newestSnapshot: null, keep: 1 }).snapshots, 'None yet, keeps the last 1');
 });

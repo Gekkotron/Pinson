@@ -1,4 +1,4 @@
-// Pure helpers for the Health page (`#/health`): relative times, uptime, yt-dlp version compare, disk use.
+// Pure helpers for the Health page (`#/health`): relative times, uptime, yt-dlp version compare, disk use, database card.
 
 import { formatBytes } from './offline-format.js';
 
@@ -62,4 +62,16 @@ export function storageRows(storage) {
     free.note = `Under ${formatBytes(minFreeBytes)}: offline downloads wait until space is freed.`;
   }
   return [{ label: 'Offline favorites', value: offline }, free];
+}
+
+/** The Database card's lines from `GET /api/health`'s `database` ({ problem, newestSnapshot, keep }). */
+export function databaseLines({ problem, newestSnapshot, keep }) {
+  let snapshots;
+  if (!keep) snapshots = newestSnapshot ? `Off (newest ${newestSnapshot})` : 'Off';
+  else snapshots = `${newestSnapshot ? `Newest ${newestSnapshot}` : 'None yet'}, keeps the last ${keep}`;
+  return {
+    ok: !problem,
+    check: problem ? `Damaged: ${problem}` : 'Passed at startup',
+    snapshots,
+  };
 }

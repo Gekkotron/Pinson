@@ -68,6 +68,9 @@ pub struct Config {
     /// SQLite file holding favorites, playlists, play history and settings.
     #[arg(long, env = "MUSIC_DB", default_value = "pinson.db")]
     pub db: PathBuf,
+    /// Nightly copies of the database kept in `backups/` next to it; `0` turns them off.
+    #[arg(long, env = "MUSIC_BACKUP_KEEP", default_value_t = crate::snapshots::DEFAULT_KEEP)]
+    pub backup_keep: usize,
     /// Old favorites JSON file, imported into the database once, then renamed to `*.imported`.
     #[arg(long, env = "MUSIC_FAVORITES_FILE", default_value = "favorites.json")]
     pub favorites_file: PathBuf,
@@ -121,6 +124,9 @@ pub struct Config {
     /// Where Chromecasts and UPnP renderers reach Pinson (http:// or https://), e.g. behind a proxy. Default: the address facing the device.
     #[arg(long, env = "MUSIC_PUBLIC_URL", value_parser = parse_public_url)]
     pub public_url: Option<String>,
+    /// Host names the web app and API answer besides IP addresses, `localhost` and `.local` names, comma-separated (e.g. `music.example,nas`). Any other Host gets 403, which stops DNS rebinding.
+    #[arg(long, env = "MUSIC_ALLOWED_HOSTS", value_delimiter = ',')]
+    pub allowed_hosts: Vec<String>,
     /// MQTT broker, as `host[:port]` (port 1883 by default). Unset: MQTT off.
     #[arg(long, env = "MUSIC_MQTT_BROKER")]
     pub mqtt_broker: Option<String>,
@@ -265,8 +271,12 @@ impl Config {
                 mqtt.push_str(" password=***");
             }
         }
+        let backups = match self.backup_keep {
+            0 => "off".to_owned(),
+            n => format!("keep {n}"),
+        };
         format!(
-            "settings: bind={} port={} engine={engine} db={} offline={} ({cap}) mqtt={mqtt}",
+            "settings: bind={} port={} engine={engine} db={} backups={backups} offline={} ({cap}) mqtt={mqtt}",
             self.bind,
             self.port,
             self.db.display(),
@@ -467,6 +477,15 @@ mod tests {
     }
 
     #[test]
+    fn allowed_hosts_flag() {
+        let cfg = Config::try_parse_from(["pinson"]).unwrap();
+        assert!(cfg.allowed_hosts.is_empty());
+        let cfg =
+            Config::try_parse_from(["pinson", "--allowed-hosts", "music.example,nas"]).unwrap();
+        assert_eq!(cfg.allowed_hosts, ["music.example", "nas"]);
+    }
+
+    #[test]
     fn chromecast_and_public_url_flags() {
         let cfg = Config::try_parse_from(["pinson"]).unwrap();
         assert!(cfg.chromecast.is_none() && cfg.public_url.is_none());
@@ -615,7 +634,7 @@ mod tests {
         let cfg = Config::try_parse_from(["pinson", "--db", "data/pinson.db"]).unwrap();
         assert_eq!(
             cfg.summary(),
-            "settings: bind=0.0.0.0 port=8082 engine=none db=data/pinson.db \
+            "settings: bind=0.0.0.0 port=8082 engine=none db=data/pinson.db backups=keep 7 \
              offline=data/offline (cap 20 GB) mqtt=off"
         );
         let cfg = Config::try_parse_from([
@@ -624,6 +643,8 @@ mod tests {
             "nidoo",
             "--offline-max-gb",
             "0",
+            "--backup-keep",
+            "0",
             "--mqtt-broker",
             "broker.lan",
         ])
@@ -631,6 +652,7 @@ mod tests {
         let summary = cfg.summary();
         assert!(summary.contains(" engine=nidoo "), "{summary}");
         assert!(summary.contains("(no cap)"), "{summary}");
+        assert!(summary.contains(" backups=off "), "{summary}");
         assert!(summary.ends_with(" mqtt=broker.lan:1883"), "{summary}");
     }
 

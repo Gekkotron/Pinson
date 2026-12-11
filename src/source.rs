@@ -15,7 +15,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::loudness::{Leveled, Loudness};
-use crate::offline::{OfflineIndex, valid_video_id};
+use crate::offline::OfflineIndex;
+use crate::song::valid_video_id;
 use crate::ytdlp::YtDlpBin;
 
 /// Reads raw PCM: s16le, 48 kHz, 2 channels.
@@ -139,6 +140,16 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long to wait for the processes to exit once their output has ended.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The end of every yt-dlp command line that names a song: `--`, so nothing
+/// after it is read as an option, then the song's URL. Callers only pass
+/// checked ids (see `song::valid_video_id`); `--` is defence in depth.
+fn url_args(video_id: &str) -> [String; 2] {
+    [
+        "--".into(),
+        format!("https://music.youtube.com/watch?v={video_id}"),
+    ]
+}
+
 /// `ffmpeg` arguments: decode stdin to PCM, dropping the first `start`.
 pub fn ffmpeg_args(start: Duration) -> Vec<String> {
     let mut args: Vec<String> = ["-nostdin", "-loglevel", "error", "-i", "pipe:0"]
@@ -225,11 +236,8 @@ impl YtDlpFfmpegSource {
         }
         args.extend(self.cookie_args());
         args.extend(self.write_info_args());
-        args.extend([
-            "-o".into(),
-            "-".into(),
-            format!("https://music.youtube.com/watch?v={video_id}"),
-        ]);
+        args.extend(["-o".into(), "-".into()]);
+        args.extend(url_args(video_id));
         args
     }
 
@@ -258,7 +266,7 @@ impl YtDlpFfmpegSource {
         args.extend(self.cookie_args());
         args.push("--skip-download".into());
         args.extend(self.write_info_args());
-        args.push(format!("https://music.youtube.com/watch?v={video_id}"));
+        args.extend(url_args(video_id));
         args
     }
 
@@ -280,11 +288,8 @@ impl YtDlpFfmpegSource {
             ]);
         }
         args.extend(self.cookie_args());
-        args.extend([
-            "-o".into(),
-            out_template.into(),
-            format!("https://music.youtube.com/watch?v={video_id}"),
-        ]);
+        args.extend(["-o".into(), out_template.into()]);
+        args.extend(url_args(video_id));
         args
     }
 
@@ -327,6 +332,7 @@ impl YtDlpFfmpegSource {
     /// Runs one `yt-dlp` to the end.
     async fn run_download(&self, args: Vec<String>) -> anyhow::Result<()> {
         let yt_dlp_bin = self.yt_dlp.get();
+        let _running = crate::shutdown::running("yt-dlp");
         let mut child = Command::new(&yt_dlp_bin)
             .args(args)
             .stdin(Stdio::null())
@@ -382,7 +388,7 @@ impl YtDlpFfmpegSource {
             ]);
         }
         args.extend(self.cookie_args());
-        args.push(format!("https://music.youtube.com/watch?v={video_id}"));
+        args.extend(url_args(video_id));
         args
     }
 
@@ -398,6 +404,7 @@ impl YtDlpFfmpegSource {
 
     async fn run_check(&self, args: Vec<String>) -> anyhow::Result<String> {
         let bin = self.yt_dlp.get();
+        let _running = crate::shutdown::running("yt-dlp");
         let output = tokio::time::timeout(
             CHECK_TIMEOUT,
             Command::new(&bin)
@@ -447,6 +454,10 @@ impl YtDlpFfmpegSource {
         start: Duration,
     ) -> anyhow::Result<PipelineReader> {
         let yt_dlp_bin = self.yt_dlp.get();
+        let running = vec![
+            crate::shutdown::running("yt-dlp"),
+            crate::shutdown::running("ffmpeg"),
+        ];
         let mut yt_dlp = Command::new(&yt_dlp_bin)
             .args(yt_dlp_args)
             .stdin(Stdio::null())
@@ -468,6 +479,7 @@ impl YtDlpFfmpegSource {
         let ffmpeg_err = LastLine::collect(ffmpeg.stderr.take());
         let stdout = ffmpeg.stdout.take().expect("piped stdout");
         Self::first_bytes(PipelineReader {
+            _running: running,
             yt_dlp: Some(yt_dlp),
             ffmpeg,
             stdout,
@@ -493,6 +505,7 @@ impl YtDlpFfmpegSource {
         }
         args.extend(["-i".into(), file.display().to_string()]);
         args.extend(["-f", "s16le", "-ar", "48000", "-ac", "2", "-"].map(String::from));
+        let running = vec![crate::shutdown::running("ffmpeg")];
         let mut ffmpeg = Command::new(&self.ffmpeg)
             .args(args)
             .stdin(Stdio::null())
@@ -504,6 +517,7 @@ impl YtDlpFfmpegSource {
         let ffmpeg_err = LastLine::collect(ffmpeg.stderr.take());
         let stdout = ffmpeg.stdout.take().expect("piped stdout");
         Self::first_bytes(PipelineReader {
+            _running: running,
             yt_dlp: None,
             ffmpeg,
             stdout,
@@ -687,6 +701,7 @@ pub fn tidy_error(line: &str) -> &str {
 }
 
 async fn run_prepare(yt_dlp: &Path, args: Vec<String>) -> anyhow::Result<()> {
+    let _running = crate::shutdown::running("yt-dlp");
     let mut child = Command::new(yt_dlp)
         .args(args)
         .stdin(Stdio::null())
@@ -708,6 +723,8 @@ async fn run_prepare(yt_dlp: &Path, args: Vec<String>) -> anyhow::Result<()> {
 
 /// A running `yt-dlp | ffmpeg` pipeline. Dropping it kills both processes.
 pub struct PipelineReader {
+    /// Counts the processes for the shutdown log.
+    _running: Vec<crate::shutdown::Running>,
     /// `None` when playing a saved file.
     yt_dlp: Option<Child>,
     ffmpeg: Child,
@@ -814,6 +831,11 @@ impl LastLine {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// Video ids that the fake yt-dlp plays (`OK`) or answers slowly (`SLOW`);
+    /// info files are only kept for ids of YouTube's shape.
+    const OK: &str = "ok000000000";
+    const SLOW: &str = "slow0000000";
 
     fn source(yt_dlp: &str) -> YtDlpFfmpegSource {
         YtDlpFfmpegSource::new(yt_dlp.into(), "ffmpeg".into(), None, None, None, None, None)
@@ -1004,6 +1026,7 @@ mod tests {
                 "/tmp/c.txt",
                 "-o",
                 "/d/abc.%(ext)s",
+                "--",
                 "https://music.youtube.com/watch?v=abc"
             ]
         );
@@ -1017,10 +1040,10 @@ mod tests {
     async fn download_returns_the_file_written() {
         let dir = TempDir::new();
         let file = fake_downloader()
-            .download("ok", &dir.0)
+            .download("ok000000000", &dir.0)
             .await
             .expect("download");
-        assert_eq!(file, dir.0.join("ok.webm"));
+        assert_eq!(file, dir.0.join("ok000000000.webm"));
         assert_eq!(std::fs::read(&file).unwrap(), b"audio");
     }
 
@@ -1029,16 +1052,17 @@ mod tests {
         let dir = TempDir::new();
         let mut s = fake_downloader();
         s.player_clients = Some("visionos".into());
-        assert!(s.download("noclient", &dir.0).await.is_ok());
+        assert!(s.download("noclient000", &dir.0).await.is_ok());
     }
 
     #[tokio::test]
     async fn download_reports_errors_and_bad_ids() {
         let dir = TempDir::new();
         let s = fake_downloader();
-        let err = s.download("bad", &dir.0).await.unwrap_err();
+        let err = s.download("bad00000000", &dir.0).await.unwrap_err();
         assert!(err.to_string().contains("Video unavailable"), "{err:#}");
         assert!(s.download("../x", &dir.0).await.is_err());
+        assert!(s.download("ok", &dir.0).await.is_err(), "too short");
     }
 
     #[test]
@@ -1068,6 +1092,27 @@ mod tests {
     }
 
     #[test]
+    fn every_url_comes_after_a_double_dash() {
+        let dir = TempDir::new();
+        let mut s = fake_with_info(&dir);
+        s.player_clients = Some("visionos".into());
+        s.cookies_file = Some("/tmp/c.txt".into());
+        for args in [
+            s.yt_dlp_args("abc", Some("visionos")),
+            s.prepare_args("abc"),
+            s.download_args("abc", "/d/abc.%(ext)s", Some("visionos")),
+            s.check_args("abc", Some("visionos")),
+        ] {
+            assert_eq!(
+                args[args.len() - 2..],
+                ["--", "https://music.youtube.com/watch?v=abc"],
+                "{args:?}"
+            );
+            assert_eq!(args.iter().filter(|a| *a == "--").count(), 1, "{args:?}");
+        }
+    }
+
+    #[test]
     fn yt_dlp_args_basic() {
         assert_eq!(
             source("yt-dlp").yt_dlp_args("abc", None),
@@ -1078,6 +1123,7 @@ mod tests {
                 "--no-playlist",
                 "-o",
                 "-",
+                "--",
                 "https://music.youtube.com/watch?v=abc"
             ]
         );
@@ -1215,13 +1261,14 @@ mod tests {
         let args = with.yt_dlp_args("abc", None);
         let n = args.len();
         assert_eq!(
-            args[n - 6..n - 1],
+            args[n - 7..n - 1],
             [
                 "--write-info-json".to_owned(),
                 "-o".into(),
                 format!("infojson:{}/%(id)s", dir.0.display()),
                 "-o".into(),
                 "-".into(),
+                "--".into(),
             ]
         );
         assert_eq!(
@@ -1274,9 +1321,10 @@ mod tests {
     fn info_path_rejects_odd_ids() {
         let dir = TempDir::new();
         let s = fake_with_info(&dir);
-        assert_eq!(s.info_path("a-B_9"), Some(dir.info("a-B_9")));
+        assert_eq!(s.info_path("a-B_9cdefgh"), Some(dir.info("a-B_9cdefgh")));
         assert_eq!(s.info_path("../x"), None);
         assert_eq!(s.info_path(""), None);
+        assert_eq!(s.info_path("a-B_9"), None, "too short");
         assert_eq!(source("yt-dlp").info_path("abc"), None);
     }
 
@@ -1284,39 +1332,39 @@ mod tests {
     async fn open_saves_info_then_uses_it() {
         let dir = TempDir::new();
         let s = fake_with_info(&dir);
-        plays(&s, "ok", Duration::ZERO).await;
-        assert!(dir.info("ok").exists(), "the first open saves the info");
-        assert_eq!(dir.runs("ok"), 1);
-        plays(&s, "ok", Duration::from_millis(500)).await;
-        assert_eq!(dir.runs("ok"), 1, "the second open extracts nothing");
+        plays(&s, OK, Duration::ZERO).await;
+        assert!(dir.info(OK).exists(), "the first open saves the info");
+        assert_eq!(dir.runs(OK), 1);
+        plays(&s, OK, Duration::from_millis(500)).await;
+        assert_eq!(dir.runs(OK), 1, "the second open extracts nothing");
     }
 
     #[tokio::test]
     async fn open_uses_a_fresh_file() {
         let dir = TempDir::new();
-        std::fs::write(dir.info("ok"), "saved").unwrap();
-        plays(&fake_with_info(&dir), "ok", Duration::ZERO).await;
-        assert_eq!(std::fs::read_to_string(dir.info("ok")).unwrap(), "saved");
-        assert_eq!(dir.runs("ok"), 0);
+        std::fs::write(dir.info(OK), "saved").unwrap();
+        plays(&fake_with_info(&dir), OK, Duration::ZERO).await;
+        assert_eq!(std::fs::read_to_string(dir.info(OK)).unwrap(), "saved");
+        assert_eq!(dir.runs(OK), 0);
     }
 
     #[tokio::test]
     async fn open_ignores_a_stale_file() {
         let dir = TempDir::new();
-        std::fs::write(dir.info("ok"), "saved").unwrap();
-        age(&dir.info("ok"), INFO_TTL + Duration::from_secs(60));
-        plays(&fake_with_info(&dir), "ok", Duration::ZERO).await;
-        assert_eq!(dir.runs("ok"), 1, "extracted again");
-        assert_eq!(std::fs::read_to_string(dir.info("ok")).unwrap(), "{}\n");
+        std::fs::write(dir.info(OK), "saved").unwrap();
+        age(&dir.info(OK), INFO_TTL + Duration::from_secs(60));
+        plays(&fake_with_info(&dir), OK, Duration::ZERO).await;
+        assert_eq!(dir.runs(OK), 1, "extracted again");
+        assert_eq!(std::fs::read_to_string(dir.info(OK)).unwrap(), "{}\n");
     }
 
     #[tokio::test]
     async fn failing_load_deletes_the_file_and_falls_back() {
         let dir = TempDir::new();
-        std::fs::write(dir.info("ok"), "expired").unwrap();
-        plays(&fake_with_info(&dir), "ok", Duration::ZERO).await;
-        assert_eq!(dir.runs("ok"), 1, "extracted again");
-        assert_eq!(std::fs::read_to_string(dir.info("ok")).unwrap(), "{}\n");
+        std::fs::write(dir.info(OK), "expired").unwrap();
+        plays(&fake_with_info(&dir), OK, Duration::ZERO).await;
+        assert_eq!(dir.runs(OK), 1, "extracted again");
+        assert_eq!(std::fs::read_to_string(dir.info(OK)).unwrap(), "{}\n");
     }
 
     #[tokio::test]
@@ -1330,34 +1378,34 @@ mod tests {
     async fn prepare_saves_info_and_is_deduped() {
         let dir = TempDir::new();
         let s = fake_with_info(&dir);
-        s.prepare("slow");
-        s.prepare("slow");
+        s.prepare(SLOW);
+        s.prepare(SLOW);
         assert_eq!(s.in_flight.lock().unwrap().len(), 1, "in flight once");
-        s.wait_for_prepare("slow").await;
-        assert!(dir.info("slow").exists());
-        assert_eq!(dir.runs("slow"), 1);
-        s.prepare("slow");
+        s.wait_for_prepare(SLOW).await;
+        assert!(dir.info(SLOW).exists());
+        assert_eq!(dir.runs(SLOW), 1);
+        s.prepare(SLOW);
         assert!(s.in_flight.lock().unwrap().is_empty(), "fresh: skipped");
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(dir.runs("slow"), 1);
+        assert_eq!(dir.runs(SLOW), 1);
     }
 
     #[tokio::test]
     async fn open_waits_for_a_running_prepare() {
         let dir = TempDir::new();
         let s = fake_with_info(&dir);
-        s.prepare("slow");
-        plays(&s, "slow", Duration::ZERO).await;
-        assert_eq!(dir.runs("slow"), 1, "no second extraction");
+        s.prepare(SLOW);
+        plays(&s, SLOW, Duration::ZERO).await;
+        assert_eq!(dir.runs(SLOW), 1, "no second extraction");
     }
 
     #[tokio::test]
     async fn failed_prepare_leaves_the_normal_path() {
         let dir = TempDir::new();
         let s = fake_with_info(&dir);
-        s.prepare("bad");
-        s.wait_for_prepare("bad").await;
-        assert!(!dir.info("bad").exists());
+        s.prepare("bad00000000");
+        s.wait_for_prepare("bad00000000").await;
+        assert!(!dir.info("bad00000000").exists());
         assert!(s.in_flight.lock().unwrap().is_empty());
     }
 

@@ -4,6 +4,7 @@
 /playlists.json
 __pycache__/
 /pinson.db*
+/backups/
 /*.imported
 /.env
 /data/

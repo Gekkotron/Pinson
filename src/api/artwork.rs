@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{ApiError, ApiResult, Services};
+use super::{ApiError, ApiResult, Services, check_video_id};
 use crate::artwork::ArtworkError;
 use crate::lyrics::{Lyrics, LyricsQuery};
 
@@ -203,8 +203,10 @@ pub(super) async fn lyrics(
             )
         })?),
     };
+    let video_id = required(p.video_id, "videoId")?;
+    check_video_id(&video_id)?;
     let query = LyricsQuery {
-        video_id: required(p.video_id, "videoId")?,
+        video_id,
         title: required(p.title, "title")?,
         artists: required(p.artists, "artists")?,
         album: p.album.filter(|s| !s.trim().is_empty()),

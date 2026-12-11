@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::favorites::Favorites;
 use crate::history::History;
 use crate::playlists::{Playlist, Playlists, validate_name};
-use crate::song::Song;
+use crate::song::{Song, valid_video_id};
 
 /// The `format` field of every backup file.
 pub const FORMAT: &str = "pinson-backup";
@@ -134,8 +134,15 @@ fn checked(mut backup: Backup) -> Result<Backup, RestoreError> {
         .iter()
         .chain(backup.playlists.iter().flat_map(|p| &p.songs))
         .chain(backup.history.iter().map(|p| &p.song));
-    if songs.into_iter().any(|s| s.video_id.trim().is_empty()) {
-        return invalid("a song has a blank videoId".into());
+    for song in songs {
+        if song.video_id.trim().is_empty() {
+            return invalid("a song has a blank videoId".into());
+        }
+        // Ids reach a yt-dlp URL when the song plays.
+        if !valid_video_id(&song.video_id) {
+            let shown: String = song.video_id.chars().take(20).collect();
+            return invalid(format!("{shown:?} is not a YouTube videoId"));
+        }
     }
     let mut ids = HashSet::new();
     for p in &mut backup.playlists {
@@ -220,16 +227,16 @@ mod tests {
     /// Favorites b, a; playlist "Mix" with c, a; plays a (10:00), b (11:00).
     fn filled() -> Library {
         let lib = Library::new();
-        lib.favorites.add(song("a")).unwrap();
-        lib.favorites.add(song("b")).unwrap();
+        lib.favorites.add(song("a0000000000")).unwrap();
+        lib.favorites.add(song("b0000000000")).unwrap();
         lib.playlists
-            .create("Mix", vec![song("c"), song("a")])
+            .create("Mix", vec![song("c0000000000"), song("a0000000000")])
             .unwrap();
         lib.history
-            .record_at(&song("a"), "2026-11-01T10:00:00+00:00")
+            .record_at(&song("a0000000000"), "2026-11-01T10:00:00+00:00")
             .unwrap();
         lib.history
-            .record_at(&song("b"), "2026-11-01T11:00:00+00:00")
+            .record_at(&song("b0000000000"), "2026-11-01T11:00:00+00:00")
             .unwrap();
         lib
     }
@@ -240,10 +247,13 @@ mod tests {
         let backup = lib.export();
         assert_eq!(backup.format, FORMAT);
         assert_eq!(backup.version, VERSION);
-        assert_eq!(ids(&backup.favorites), ["b", "a"]);
+        assert_eq!(ids(&backup.favorites), ["b0000000000", "a0000000000"]);
         assert_eq!(backup.playlists.len(), 1);
         assert_eq!(backup.playlists[0].name, "Mix");
-        assert_eq!(ids(&backup.playlists[0].songs), ["c", "a"]);
+        assert_eq!(
+            ids(&backup.playlists[0].songs),
+            ["c0000000000", "a0000000000"]
+        );
         let plays: Vec<_> = backup
             .history
             .iter()
@@ -252,8 +262,8 @@ mod tests {
         assert_eq!(
             plays,
             [
-                ("2026-11-01T10:00:00+00:00", "a"),
-                ("2026-11-01T11:00:00+00:00", "b")
+                ("2026-11-01T10:00:00+00:00", "a0000000000"),
+                ("2026-11-01T11:00:00+00:00", "b0000000000")
             ]
         );
     }
@@ -291,7 +301,7 @@ mod tests {
         let lib = filled();
         let backup = lib.export();
         assert_eq!(lib.restore(backup).unwrap(), RestoreReport::default());
-        assert_eq!(ids(&lib.favorites.list()), ["b", "a"]);
+        assert_eq!(ids(&lib.favorites.list()), ["b0000000000", "a0000000000"]);
         assert_eq!(lib.playlists.all().len(), 1);
         assert_eq!(lib.plays().len(), 2);
     }
@@ -300,11 +310,14 @@ mod tests {
     fn restore_merges_with_what_is_there() {
         let backup = filled().export();
         let lib = Library::new();
-        lib.favorites.add(song("z")).unwrap();
-        lib.favorites.add(song("a")).unwrap();
-        let mine = lib.playlists.create("Mine", vec![song("z")]).unwrap();
+        lib.favorites.add(song("z0000000000")).unwrap();
+        lib.favorites.add(song("a0000000000")).unwrap();
+        let mine = lib
+            .playlists
+            .create("Mine", vec![song("z0000000000")])
+            .unwrap();
         lib.history
-            .record_at(&song("z"), "2026-11-01T10:30:00+00:00")
+            .record_at(&song("z0000000000"), "2026-11-01T10:30:00+00:00")
             .unwrap();
 
         let report = lib.restore(backup).unwrap();
@@ -318,7 +331,10 @@ mod tests {
             }
         );
         // Mine first, then the backup's missing ones in their order.
-        assert_eq!(ids(&lib.favorites.list()), ["a", "z", "b"]);
+        assert_eq!(
+            ids(&lib.favorites.list()),
+            ["a0000000000", "z0000000000", "b0000000000"]
+        );
         let all = lib.playlists.all();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0], mine);
@@ -327,14 +343,23 @@ mod tests {
         assert_eq!(
             lib.plays(),
             [
-                ("2026-11-01T11:00:00+00:00".to_owned(), "b".to_owned()),
-                ("2026-11-01T10:30:00+00:00".to_owned(), "z".to_owned()),
-                ("2026-11-01T10:00:00+00:00".to_owned(), "a".to_owned()),
+                (
+                    "2026-11-01T11:00:00+00:00".to_owned(),
+                    "b0000000000".to_owned()
+                ),
+                (
+                    "2026-11-01T10:30:00+00:00".to_owned(),
+                    "z0000000000".to_owned()
+                ),
+                (
+                    "2026-11-01T10:00:00+00:00".to_owned(),
+                    "a0000000000".to_owned()
+                ),
             ]
         );
         // New plays still go on top.
-        lib.history.record(&song("n")).unwrap();
-        assert_eq!(lib.plays()[0].1, "n");
+        lib.history.record(&song("n0000000000")).unwrap();
+        assert_eq!(lib.plays()[0].1, "n0000000000");
     }
 
     #[test]
@@ -343,11 +368,11 @@ mod tests {
         let mut backup = lib.export();
         let id = backup.playlists[0].id.clone();
         lib.playlists.rename(&id, "Renamed since").unwrap();
-        backup.playlists[0].songs.push(song("x"));
+        backup.playlists[0].songs.push(song("x0000000000"));
         assert_eq!(lib.restore(backup).unwrap().playlists, 0);
         let kept = lib.playlists.get(&id).unwrap();
         assert_eq!(kept.name, "Renamed since");
-        assert_eq!(ids(&kept.songs), ["c", "a"]);
+        assert_eq!(ids(&kept.songs), ["c0000000000", "a0000000000"]);
     }
 
     #[test]
@@ -356,12 +381,15 @@ mod tests {
         let mut backup = lib.export();
         backup.history.push(BackupPlay {
             played_at: "2026-11-01T12:00:00+02:00".into(),
-            song: song("a"),
+            song: song("a0000000000"),
         });
         lib.restore(backup.clone()).unwrap();
         assert_eq!(
             lib.plays(),
-            [("2026-11-01T10:00:00+00:00".to_owned(), "a".to_owned())]
+            [(
+                "2026-11-01T10:00:00+00:00".to_owned(),
+                "a0000000000".to_owned()
+            )]
         );
         // The same instant written another way is the same play.
         assert_eq!(lib.restore(backup).unwrap().plays, 0);
@@ -397,6 +425,27 @@ mod tests {
             .contains("twice")
         );
         assert!(rejected(|b| b.favorites[1].video_id = " ".into()).contains("videoId"));
+        for odd in [
+            "x&list=PL01",
+            "abcdefghij#",
+            "abc/defghij",
+            "abc defghij",
+            "short",
+            &"a0000000000".repeat(64),
+        ] {
+            assert!(
+                rejected(|b| b.favorites[0].video_id = odd.into()).contains("videoId"),
+                "{odd}"
+            );
+            assert!(
+                rejected(|b| b.playlists[0].songs[0].video_id = odd.into()).contains("videoId"),
+                "{odd}"
+            );
+            assert!(
+                rejected(|b| b.history[0].song.video_id = odd.into()).contains("videoId"),
+                "{odd}"
+            );
+        }
     }
 
     #[test]

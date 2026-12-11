@@ -236,6 +236,7 @@ pub(crate) async fn run_ffmpeg(
     mut reader: Box<dyn PcmReader>,
     mut push: impl FnMut(&[u8]) + Send,
 ) -> anyhow::Result<()> {
+    let _running = crate::shutdown::running("ffmpeg");
     let mut child = Command::new(&ffmpeg)
         .args(["-hide_banner", "-loglevel", "error"])
         .args(["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"])

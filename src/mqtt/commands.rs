@@ -6,7 +6,7 @@ use crate::api::{Services, play_something};
 use crate::mqtt::protocol::{Command, FAVORITES_ID, PlayPlaylist};
 use crate::mqtt::sources::{choice_for, current_source, id_of_output};
 use crate::output::OutputKind;
-use crate::song::Song;
+use crate::song::{Song, valid_video_id};
 
 /// What the publisher should do after a command.
 #[derive(Debug, PartialEq)]
@@ -55,6 +55,14 @@ async fn run(app: &Services, cmd: Command) -> anyhow::Result<Outcome> {
                 tracing::warn!("mqtt play_media: no result for {query:?}");
                 return Ok(Outcome::Nothing);
             };
+            // The id goes into a yt-dlp URL: never play one of the wrong shape.
+            if !valid_video_id(&top.video_id) {
+                tracing::warn!(
+                    "mqtt play_media: top result for {query:?} has an invalid video id {:?}",
+                    top.video_id
+                );
+                return Ok(Outcome::Nothing);
+            }
             app.player.play_all(vec![top]).await?;
             Outcome::Echo
         }

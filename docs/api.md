@@ -16,6 +16,15 @@ The server searches YouTube Music (songs, albums and playlists), keeps a "play n
 
 Errors: show the `error` text to the user, especially for 502.
 
+### Cross-site requests
+
+Every route on this page refuses requests that a foreign web page could send, with `403` and an `error` that says why:
+
+- **Host.** The `Host` header must be an IP address, `localhost`, a `.local` name, the host of `MUSIC_PUBLIC_URL`, or a name listed in `MUSIC_ALLOWED_HOSTS`. Any other name (DNS rebinding) gets `403`.
+- **Origin.** When a request carries an `Origin` header (browsers send one on every WebSocket and on POST, PUT and DELETE), it must name the same host and port as the `Host` header, or a host listed in `MUSIC_ALLOWED_HOSTS`. `Origin: null` gets `403`.
+
+Clients that are not browsers send no `Origin` and use the server's address, so curl, the MQTT hub and Cast or UPnP renderers are not affected. The web app's own files at `/` are not checked.
+
 ## Data shapes
 
 ### Song
@@ -34,7 +43,7 @@ Errors: show the `error` text to the user, especially for 502.
 
 | Field | Type | Notes |
 |---|---|---|
-| `videoId` | string | Required. Never blank. |
+| `videoId` | string | Required. A YouTube video id: exactly 11 letters, digits, `-` or `_`. Anything else gets a 400. |
 | `title` | string | Required. |
 | `artists` | string | Required. Artist names as one display string. |
 | `album` | string or `null` | |
@@ -62,9 +71,9 @@ Nullable fields are sent as `null`, never omitted. When you POST a song, send th
   "positionMs": 42500,
   "positionRunning": true,
   "upcoming": [
-    { "id": 8, "song": { "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null } }
+    { "id": 8, "song": { "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null } }
   ],
-  "autoplay": { "enabled": true, "basedOn": { "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }, "songs": [] },
+  "autoplay": { "enabled": true, "basedOn": { "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }, "songs": [] },
   "sleep": { "remainingMs": 1380000 },
   "crossfadeSecs": 6,
   "crossfadeAvailable": true,
@@ -96,7 +105,7 @@ Idle: `current` is `null`, `status` is `"stopped"`, `positionMs` is `0`, `positi
 ```json
 {
   "enabled": true,
-  "basedOn": { "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null },
+  "basedOn": { "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null },
   "songs": [Song, ...]
 }
 ```
@@ -588,7 +597,7 @@ Response `200`: how many of each were added.
 | Status | Body | Cause |
 |---|---|---|
 | 400 | `{"error": "this is not a Pinson backup (...)"}` | The body is not JSON, or not a backup: wrong `format`, a missing field. |
-| 400 | `{"error": "<message>"}` | A newer `version` than this Pinson reads, a blank `videoId`, a bad playlist `id` or name, a repeated playlist `id`, or a `playedAt` that is not RFC 3339. |
+| 400 | `{"error": "<message>"}` | A newer `version` than this Pinson reads, a blank `videoId` or one that is not a YouTube video id, a bad playlist `id` or name, a repeated playlist `id`, or a `playedAt` that is not RFC 3339. |
 | 413 | `{"error": "the file is bigger than 64 MiB"}` | The body is too large. |
 | 500 | `{"error": "restoring failed: <message>"}` | The database could not be written. Part of the file may be in; restoring it again is safe. |
 
@@ -605,7 +614,7 @@ Liveness probe for Docker and monitors. Spawns nothing: it takes the database lo
 
 ### GET /api/health
 
-Versions, the last playback check, the yt-dlp update state, disk use and the recent problems.
+Versions, the last playback check, the yt-dlp update state, disk use, the database check and the recent problems.
 
 ```json
 {
@@ -632,6 +641,7 @@ Versions, the last playback check, the yt-dlp update state, disk use and the rec
   },
   "check": null,
   "broken": null,
+  "database": { "problem": null, "newestSnapshot": "2026-12-09", "keep": 7 },
   "problems": [
     { "at": "2026-11-23T09:30:00Z", "level": "warn", "target": "pinson::player", "message": "...", "count": 2 }
   ]
@@ -645,6 +655,7 @@ Versions, the last playback check, the yt-dlp update state, disk use and the rec
 - `storage` is the offline favorites' disk use: `enabled` is the "Keep on the server" switch, `offlineBytes` the saved files' size and `offlineLimitBytes` the cap (`MUSIC_OFFLINE_MAX_GB`, `null` for none). `freeBytes` is the free space on the disk holding the offline folder (`null` when unknown). Under `minFreeBytes` (2 GB), `lowDisk` is true and offline downloads are skipped with a warning in `problems` until space is freed.
 - `check` is the last result of `POST /api/health/check`, or `null` before the first one. Pinson also runs the check itself, see [Broken YouTube playback](#broken-youtube-playback).
 - `broken` is `{"error": "...", "since": "<RFC 3339>"}` while YouTube playback is broken, else `null`. `error` and `since` come from the first check that failed.
+- `database` is what Pinson found when it checked `pinson.db` at startup (`PRAGMA quick_check`). `problem` is `null` when the file is fine, else what SQLite reported; the problem is also logged as an error. `newestSnapshot` is the day (`YYYY-MM-DD`) of the newest nightly copy in `backups/` next to the database, or `null` when there is none. `keep` is `MUSIC_BACKUP_KEEP`, 0 when nightly copies are off. While `problem` is set, nightly copies are paused so the good ones are not pushed out. `database` is `null` before the check ran.
 - `problems` are the last 50 WARN and ERROR log events since start, newest first; consecutive repeats are collapsed into one entry with a `count`.
 
 ### POST /api/health/check
@@ -927,6 +938,7 @@ The server remembers answers for the last 200 songs, including "no lyrics". Fail
 | Status | Body | Cause |
 |---|---|---|
 | 400 | `{"error": "videoId is required"}` | `videoId`, `title` or `artists` is missing or blank (the message names the field). |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "durationSecs must be a whole number of seconds"}` | `durationSecs` is not a non-negative integer. An empty value counts as absent. |
 | 404 | `{"error": "no lyrics"}` | No source has lyrics for this song. |
 | 502 | `{"error": "lyrics failed: <message>"}` | LRCLIB or YouTube Music failed. |
@@ -1041,14 +1053,14 @@ Request:
 POST /api/autoplay/play
 Content-Type: application/json
 
-{"videoId": "abc123"}
+{"videoId": "abc123def45"}
 ```
 
 Response `204` (no body).
 
 | Status | Body | Cause |
 |---|---|---|
-| 400 | `{"error": "…"}` | Body missing or invalid, or `videoId` is blank. |
+| 400 | `{"error": "…"}` | Body missing or invalid, `videoId` blank or not a YouTube video id (11 letters, digits, `-` or `_`). |
 | 409 | `{"error": "that song is no longer suggested"}` | `videoId` is not in `autoplay.songs` right now. Nothing changed. |
 
 ### PUT /api/sleep
@@ -1095,7 +1107,7 @@ Content-Type: application/json
 ```
 
 ```json
-{ "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }
+{ "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }
 ```
 
 Response `200`:
@@ -1112,6 +1124,7 @@ Response `200`:
 | Status | Body | Cause |
 |---|---|---|
 | 400 | `{"error": "videoId must not be blank"}` | `videoId` is empty or spaces. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | Missing `videoId`, `title`, or `artists`; malformed JSON; or no `Content-Type: application/json`. |
 
 #### How Play next orders songs
@@ -1163,6 +1176,7 @@ Response `200`:
 | 400 | `{"error": "songs must hold 1 to 500 songs"}` | Empty list, or more than 500 songs. |
 | 400 | `{"error": "startIndex out of range"}` | `startIndex` is not less than the number of songs. |
 | 400 | `{"error": "videoId must not be blank"}` | A song has an empty `videoId`. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | A song's `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | Malformed JSON, missing fields, or no `Content-Type: application/json`. |
 
 ### POST /api/queue/add
@@ -1211,6 +1225,7 @@ Example, starting from `A` playing, with `X` added by Play next:
 |---|---|---|
 | 400 | `{"error": "songs must hold 1 to 500 songs"}` | Empty list, or more than 500 songs. |
 | 400 | `{"error": "videoId must not be blank"}` | A song has an empty `videoId`. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | A song's `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | `at` is missing or not `"next"`/`"end"`; malformed JSON; or no `Content-Type: application/json`. |
 
 ### DELETE /api/queue/{entryId}
@@ -1327,7 +1342,7 @@ Response `200`:
 
 ```json
 { "enabled": true, "saved": 312, "total": 540, "bytes": 1234567890, "limitBytes": 21474836480,
-  "full": false, "downloading": { "videoId": "abc123", "title": "Around the World", "artist": "Daft Punk" }, "failed": 3 }
+  "full": false, "downloading": { "videoId": "abc123def45", "title": "Around the World", "artist": "Daft Punk" }, "failed": 3 }
 ```
 
 | Field | Type | Meaning |
@@ -1387,7 +1402,7 @@ Content-Type: application/json
 ```
 
 ```json
-{ "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }
+{ "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null }
 ```
 
 Response `204` (no body).
@@ -1395,6 +1410,7 @@ Response `204` (no body).
 | Status | Body | Cause |
 |---|---|---|
 | 400 | `{"error": "videoId must not be blank"}` | `videoId` in the path or the body is empty or spaces. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | `videoId` in the path or the body is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "videoId in the body must match the one in the path"}` | The body's `videoId` differs from the path's. |
 | 400 | `{"error": "<JSON parser message>"}` | Missing `videoId`, `title`, or `artists`; malformed JSON; or no `Content-Type: application/json`. |
 
@@ -1453,7 +1469,7 @@ Response `200`:
 ```json
 {
   "songs": [
-    { "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": 429, "artworkUrl": null, "hiddenAt": "2026-11-23T09:15:00Z" }
+    { "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": 429, "artworkUrl": null, "hiddenAt": "2026-11-23T09:15:00Z" }
   ],
   "artists": [
     { "name": "Daft Punk", "hiddenAt": "2026-11-23T09:16:00Z" }
@@ -1481,7 +1497,7 @@ Content-Type: application/json
 ```
 
 ```json
-{ "song": { "videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null } }
+{ "song": { "videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null } }
 ```
 
 Response `200`:
@@ -1497,6 +1513,7 @@ Response `200`:
 | Status | Body | Cause |
 |---|---|---|
 | 400 | `{"error": "videoId must not be blank"}` | The song's `videoId` is empty or spaces. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | The song's `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | Missing `song`, `videoId`, `title` or `artists`; malformed JSON; or no `Content-Type: application/json`. |
 
 ### POST /api/hidden/artists
@@ -1589,6 +1606,7 @@ Response `201`: the Playlist.
 | 400 | `{"error": "name must not contain control characters"}` | The name has a control character. |
 | 400 | `{"error": "songs must hold 1 to 500 songs"}` | `songs` is given and holds more than 500 songs. |
 | 400 | `{"error": "videoId must not be blank"}` | A song has a blank `videoId`. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | A song's `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | Missing `name`; malformed JSON; or no `Content-Type: application/json`. |
 
 ### GET /api/playlists/{id}
@@ -1676,6 +1694,7 @@ Response `200`:
 |---|---|---|
 | 400 | `{"error": "songs must hold 1 to 500 songs"}` | `songs` is empty or holds more than 500 songs. |
 | 400 | `{"error": "videoId must not be blank"}` | A song has a blank `videoId`. |
+| 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | A song's `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "<JSON parser message>"}` | Missing `songs`; malformed JSON; or no `Content-Type: application/json`. |
 | 404 | `{"error": "no playlist k3Jd9sLq0Z"}` | No such playlist. |
 
@@ -1784,7 +1803,7 @@ Content-Type: application/json
 | Field | Type | Notes |
 |---|---|---|
 | `kind` | string | One of `available[].kind`. |
-| `address` | string | Optional. `host:port`. Defaults to the server's default for the kind. For `browser`, the device id: 8 to 64 letters, digits, `_` or `-`. For `snapcast`, the snapserver address. For `chromecast`, a Cast id (with or without dashes), a device name, `host:port`, or a bare host, which gets port 8009; without `address`, the server's `--chromecast` value. For `upnp`, a renderer's friendly name, its UDN (with or without `uuid:`), or its description URL (`http://` or `https://`); without `address`, the server's `--upnp` value. For `airplay`, a speaker's name, its id (with or without `:` or `-`), `host:port`, or a bare host, which gets port 5000; without `address`, the server's `--airplay` value. Ignored for `stream` and `local`. |
+| `address` | string | Optional. `host:port`. Defaults to the server's default for the kind. For `browser`, the device id: 8 to 64 letters, digits, `_` or `-`. For `snapcast`, the snapserver address. For `chromecast`, a Cast id (with or without dashes), a device name, `host:port`, or a bare host, which gets port 8009; without `address`, the server's `--chromecast` value. For `upnp`, a renderer's friendly name, its UDN (with or without `uuid:`), or its description URL (`http://` or `https://`); without `address`, the server's `--upnp` value. For `airplay`, a speaker's name, its id (with or without `:` or `-`), `host:port`, or a bare host, which gets port 5000; without `address`, the server's `--airplay` value. Ignored for `stream` and `local`. An address written as an IP (for `nidoo`, `snapcast`, `chromecast`, `airplay` and a UPnP description URL) must be on the local network: a private (`10/8`, `172.16/12`, `192.168/16`, `fc00::/7`), link-local (`169.254/16`, `fe80::/10`) or loopback address, but not a cloud metadata address such as `169.254.169.254`. A UPnP description URL written with a name must resolve to such addresses only; that is checked when Pinson fetches it. Pinson reads a description without following redirects, reads at most 256 KiB of it, and refuses one whose control URLs are on another host or port. |
 | `name` | string | Optional. A label for a `browser` device, shown as the output's name. Trimmed, at most 40 characters; blank means "Browser". For `chromecast`, the label used when discovery doesn't know the device; blank means "Chromecast". For `upnp`, the same for a renderer discovery doesn't know; blank means the name it was picked by when `address` (or `--upnp`) is a name, else "UPnP renderer". For `airplay`, the same for a speaker discovery doesn't know; blank means the name it was picked by when `address` (or `--airplay`) is a name, else "AirPlay speaker". |
 
 Response `200`: the same body as `GET /api/output`.
@@ -1800,6 +1819,8 @@ Errors:
 | 400 | `{"error": "a renderer name has at most 64 characters"}` | A `upnp` `address` that is not a URL or UDN and is longer than 64 characters. |
 | 400 | `{"error": "expected an AirPlay speaker: its name, id or host:port"}` | An `airplay` output with no `address` and no `--airplay` value. |
 | 400 | `{"error": "a speaker name has at most 64 characters"}` | An `airplay` `address` that is not a discovered speaker or `host[:port]` and is longer than 64 characters. |
+| 400 | `{"error": "169.254.169.254 isn't on the local network: use a private, link-local or loopback address"}` | An address written as an IP that isn't on the local network (see `address`). |
+| 400 | `{"error": "ftp://10.0.0.5/d.xml isn't an http or https URL"}` | A `upnp` `address` with `://` that isn't an `http` or `https` URL. |
 | 400 | `{"error": "expected a device id"}` | A `browser` output with a missing or invalid device id. |
 | 400 | `{"error": "<JSON parser message>"}` | Malformed JSON, an unknown `kind`, or no `Content-Type: application/json`. |
 | 500 | `{"error": "couldn't switch the output"}` | The switch failed inside the server. |
@@ -2078,6 +2099,8 @@ GET /api/ws   (WebSocket upgrade)
 
 The server sends text frames. Each frame is a JSON object with a `type` field. Clients send nothing, except a browser tab that plays for "This device": see [Client messages](#client-messages). Any other frame you send is ignored.
 
+When the server shuts down it sends a Close frame. Reconnect, as for any dropped connection.
+
 ### Message types
 
 | `type` | When | Shape |
@@ -2100,7 +2123,7 @@ The server sends text frames. Each frame is a JSON object with a `type` field. C
 
 Example `state` message: `{"type": "state", "current": {...}, "status": "playing", "positionMs": 42500, "positionRunning": true, "upcoming": [], "autoplay": {"enabled": true, "basedOn": null, "songs": []}, "sleep": null, "version": 12}`.
 
-Example `favorites` message: `{"type": "favorites", "songs": [{"videoId": "abc123", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null, "local": true}]}`.
+Example `favorites` message: `{"type": "favorites", "songs": [{"videoId": "abc123def45", "title": "Around the World", "artists": "Daft Punk", "album": null, "durationSecs": null, "artworkUrl": null, "local": true}]}`.
 
 Example `playlists` message: `{"type": "playlists", "playlists": [{"id": "k3Jd9sLq0Z", "name": "Party", "songCount": 12, "artworkUrls": [], "updatedAt": "2026-11-05T18:30:00.123456789+00:00"}]}`.
 

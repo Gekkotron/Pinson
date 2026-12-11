@@ -3,6 +3,7 @@ target
 data
 .env
 pinson.db*
+backups
 *.imported
 favorites.json
 playlists.json
