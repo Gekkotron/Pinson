@@ -222,6 +222,9 @@ export const smartLists = (signal) => get('/api/smart', signal);
 export const smartList = (id, signal) => get('/api/smart/' + enc(id), signal);
 export const ytplaylist = (id) => get(`/api/ytplaylists/${enc(id)}`);
 
+/** Library songs whose stored lyrics match a 3+ word query: `[{ song, line, runs: [{ text, bold }] }]`. */
+export const searchLyrics = (q, signal) => get(`/api/search/lyrics?q=${enc(q)}`, signal);
+
 export function lyrics(song, signal) {
   const q = new URLSearchParams({ videoId: song.videoId, title: song.title, artists: song.artists });
   if (song.album) q.set('album', song.album);

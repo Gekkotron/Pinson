@@ -1530,6 +1530,17 @@ body.has-player .toast { bottom: calc(var(--tab-h) + var(--mini-h) + var(--safe-
 .page-search[data-kind="albums"] .search-section[data-kind="albums"],
 .page-search[data-kind="playlists"] .search-section[data-kind="playlists"] { display: block; }
 .search-section .section-label { display: none; }
+/* Search: library songs whose stored lyrics match, above the YouTube results */
+.lyric-hits { margin-bottom: 20px; }
+.lyric-hits-label {
+  margin: 4px 0 8px;
+  font-family: var(--font-title);
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
 .search-status { padding: 24px 4px; color: var(--text-2); font-size: 14px; }
 .search-error {
   display: flex;

@@ -189,7 +189,7 @@ fn clues(tokens: &[Token]) -> Vec<Clue> {
 }
 
 /// Typos allowed in a query word, by how many letters and digits it has.
-fn typo_budget(word: &str) -> usize {
+pub(crate) fn typo_budget(word: &str) -> usize {
     match word.chars().filter(|c| c.is_alphanumeric()).count() {
         0..=3 => 0,
         4..=7 => 1,

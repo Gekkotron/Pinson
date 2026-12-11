@@ -176,6 +176,16 @@ const SCHEMA_V6: &str = "
 ALTER TABLE songs ADD COLUMN search_key TEXT;
 ";
 
+/// The lyrics of songs played or favorited, fetched in the background (see `lyric_search`).
+/// `text` has one lyric line per line, and is empty for a song with none.
+const SCHEMA_V7: &str = "
+CREATE TABLE song_lyrics (
+    video_id TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
+";
+
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
@@ -313,6 +323,7 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
         (4, SCHEMA_V4),
         (5, SCHEMA_V5),
         (6, SCHEMA_V6),
+        (7, SCHEMA_V7),
     ] {
         if version < target {
             tx.execute_batch(schema)?;
@@ -463,7 +474,7 @@ mod tests {
     fn open_creates_the_schema() {
         let dir = TempDir::new("schema");
         let db = Db::open(&dir.0.join("pinson.db")).unwrap();
-        assert_eq!(user_version(&db), 6);
+        assert_eq!(user_version(&db), 7);
         let tables: Vec<String> = db
             .with(|c| {
                 let mut stmt = c.prepare(
@@ -485,6 +496,7 @@ mod tests {
                 "playlists",
                 "search_history",
                 "settings",
+                "song_lyrics",
                 "songs"
             ]
         );
@@ -499,7 +511,7 @@ mod tests {
         drop(db);
         let db = Db::open(&path).unwrap();
         assert_eq!(db.setting("k").unwrap().as_deref(), Some("v"));
-        assert_eq!(user_version(&db), 6);
+        assert_eq!(user_version(&db), 7);
     }
 
     #[test]
@@ -513,7 +525,7 @@ mod tests {
             conn.pragma_update(None, "user_version", 1).unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(user_version(&db), 6);
+        assert_eq!(user_version(&db), 7);
         assert!(
             db.with(|c| c.prepare("SELECT key FROM hidden_artists").map(|_| ()))
                 .is_ok()
@@ -534,7 +546,7 @@ mod tests {
                 .unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(user_version(&db), 6);
+        assert_eq!(user_version(&db), 7);
         assert_eq!(db.setting("k").unwrap().as_deref(), Some("v"));
         let follows: i64 = db
             .with(|c| c.query_row("SELECT COUNT(*) FROM followed_artists", [], |r| r.get(0)))
@@ -626,7 +638,7 @@ mod tests {
         assert_eq!(favorites.list()[1], liked[1]);
         history.record(&liked[0]).unwrap();
         assert_eq!(history.page(None, None, 1).unwrap()[0].id, 21);
-        assert_eq!(user_version(&Db::open(&path).unwrap()), 6);
+        assert_eq!(user_version(&Db::open(&path).unwrap()), 7);
     }
 
     fn search_keys(db: &Db) -> Vec<(String, Option<String>)> {
@@ -697,7 +709,7 @@ mod tests {
             .unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(user_version(&db), 6);
+        assert_eq!(user_version(&db), 7);
         assert_eq!(
             search_keys(&db),
             [

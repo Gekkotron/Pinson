@@ -2,7 +2,9 @@
 // Laptop shows the three sections; on a phone chips switch which one is shown (CSS only).
 // With the box empty the page lists recent searches (shared by every device); a search is
 // remembered once it is used: Enter, a suggestion, a recent search, or a tap on a result.
-// A search of 3+ words may be a lyric line: the top songs then show the line it matched.
+// A search of 3+ words may be a lyric line: the top songs then show the line it matched, and
+// "From your songs" (above the results) lists the played and favorite songs whose stored lyrics
+// have it; that one comes from Pinson's own database, so it shows even when YouTube Music is down.
 
 import {
   clearSearchHistory,
@@ -12,6 +14,7 @@ import {
   rememberSearch,
   search,
   searchHistory,
+  searchLyrics,
   searchSuggestions,
 } from '../api.js';
 import { artistTile } from './artist.js';
@@ -96,6 +99,7 @@ export function renderSearch(el, { query }) {
   let saving = Promise.resolve(); // the last write; a reload of the list waits for it
   let lyricTimer = 0;
   let lyricAbort = null; // the lyrics fetches of the search on screen
+  let ownAbort = null; // the "From your songs" fetch of the search on screen
 
   const input = h('input', {
     class: 'search-input',
@@ -138,6 +142,9 @@ export function renderSearch(el, { query }) {
     ]),
   );
 
+  // Songs of the library whose stored lyrics match, above the YouTube results.
+  const ownHits = h('div', { class: 'lyric-hits', hidden: true });
+  sections.songs.insertBefore(ownHits, sections.songs.querySelector('.search-body'));
   const results = h('div', { class: 'search-results' }, Object.values(sections));
   const recentList = h('ul', { class: 'recent-list', 'aria-label': 'Recent searches' });
   const recentBox = h(
@@ -177,6 +184,7 @@ export function renderSearch(el, { query }) {
     shown = onScreen = q;
     const mine = ++seq;
     stopLyrics();
+    stopOwn();
     // Keep the address in step so a reload or Back lands on the same search (no re-render).
     history.replaceState(history.state, '', q ? '#/search?q=' + encodeURIComponent(q) : '#/search');
     results.hidden = !q;
@@ -186,6 +194,7 @@ export function renderSearch(el, { query }) {
       return loadRecent();
     }
     for (const [k] of KINDS) load(k, q, mine);
+    if (lyricQuery(q)) showOwnSongs(q, mine);
   }
 
   // The empty page: recent searches, or the intro when there are none.
@@ -297,6 +306,47 @@ export function renderSearch(el, { query }) {
         shown = null; // so pressing Enter again retries
         setBody(k, searchError(err, k, () => mine === seq && load(k, q, mine)));
       },
+    );
+  }
+
+  function stopOwn() {
+    if (ownAbort) ownAbort.abort();
+    ownAbort = null;
+    ownHits.hidden = true;
+    ownHits.replaceChildren();
+  }
+
+  // "From your songs": the library songs whose stored lyrics have the line, with the line shown.
+  // No answer, no match or an error shows nothing: it only adds to the YouTube results.
+  function showOwnSongs(q, mine) {
+    const ctl = (ownAbort = new AbortController());
+    searchLyrics(q, ctl.signal).then(
+      (found) => {
+        if (mine !== seq || ctl.signal.aborted || !found || !found.length) return;
+        ownHits.replaceChildren(
+          h('h2', { class: 'lyric-hits-label', text: 'From your songs' }),
+          h(
+            'div',
+            { class: 'song-list' },
+            found.map((hit) => {
+              const row = songRow(hit.song, {
+                onPlay: () => queuePlay([hit.song]).catch((err) => toast(err.message)),
+                menu: () => songMenu(hit.song),
+              });
+              row.querySelector('.song-text').append(
+                h(
+                  'div',
+                  { class: 'song-lyric', title: hit.line },
+                  hit.runs.map((r) => h(r.bold ? 'b' : 'span', { text: r.text })),
+                ),
+              );
+              return row;
+            }),
+          ),
+        );
+        ownHits.hidden = false;
+      },
+      () => {},
     );
   }
 
@@ -473,6 +523,7 @@ export function renderSearch(el, { query }) {
     clearTimeout(timer);
     seq++;
     stopLyrics();
+    stopOwn();
     if (recentAbort) recentAbort.abort();
     document.removeEventListener('pointerdown', onOutside);
     closeList();

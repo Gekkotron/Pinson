@@ -6814,3 +6814,64 @@ async fn the_web_page_itself_is_not_checked() {
     let status = status_with(&app, "GET", "/", &[("host", "evil.example")]).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+fn lyric_song(id: &str, title: &str) -> Song {
+    Song {
+        video_id: id.into(),
+        title: title.into(),
+        artists: "The Lamps".into(),
+        album: None,
+        duration_secs: Some(200),
+        artwork_url: None,
+    }
+}
+
+// Made-up lines, never real lyrics.
+const LYRIC_TEXT: &str = "Silver kites above the harbour\nWe were counting paper boats";
+
+#[tokio::test]
+async fn lyric_search_finds_stored_lyrics_while_youtube_music_is_down() {
+    let services = services_with(
+        Arc::new(FakeSearcher {
+            fail: true,
+            ..Default::default()
+        }),
+        Favorites::in_memory(),
+    );
+    services
+        .history
+        .record(&lyric_song("aaaaaaaaaaa", "Harbour Kites"))
+        .unwrap();
+    pinson::lyric_search::StoredLyrics::new(services.db.clone())
+        .save("aaaaaaaaaaa", LYRIC_TEXT, 1)
+        .unwrap();
+    let app = app_from(services);
+
+    let (status, _) = send(&app, "GET", "/api/search?q=counting+paper+boats", None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "YouTube Music is down");
+
+    // two letters missing and a typo: still the same line
+    let (status, body) = get_json(&app, "/api/search/lyrics?q=countin+paper+bots").await;
+    assert_eq!(status, StatusCode::OK);
+    let hits = body.as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["song"]["videoId"], "aaaaaaaaaaa");
+    assert_eq!(hits[0]["song"]["local"], false);
+    assert_eq!(hits[0]["line"], "We were counting paper boats");
+    assert_eq!(
+        hits[0]["runs"][1],
+        json!({"text": "counting", "bold": true})
+    );
+}
+
+#[tokio::test]
+async fn lyric_search_needs_a_query_of_three_words() {
+    let app = app();
+    let (status, body) = get_json(&app, "/api/search/lyrics?q=paper+boats").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!([]));
+    let (status, _) = get_json(&app, "/api/search/lyrics?q=%20").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get_json(&app, "/api/search/lyrics").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

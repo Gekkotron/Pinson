@@ -131,6 +131,7 @@ pub fn router(services: Services) -> Router {
         // Search
         .route("/api/search", get(search::search))
         .route("/api/search/suggestions", get(search::search_suggestions))
+        .route("/api/search/lyrics", get(search::search_lyrics))
         .route(
             "/api/search/history",
             get(search::search_history_list)
