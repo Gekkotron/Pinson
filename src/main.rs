@@ -324,6 +324,7 @@ async fn run(cfg: Config, errors: ErrorLog, deadline: shutdown::Clock) -> anyhow
     let playlists = Playlists::open(db.clone())?;
     let follows = Follows::new(db.clone(), searcher.clone(), REFRESH_PAUSE);
     let refresher = spawn_refresher(follows.clone(), REFRESH_INTERVAL);
+    let lyric_sweeper = pinson::lyric_search::spawn_sweeper(db.clone(), lyrics.clone());
 
     let shutdown_db = db.clone();
     let (shutdown, _) = tokio::sync::watch::channel(false);
@@ -391,6 +392,7 @@ async fn run(cfg: Config, errors: ErrorLog, deadline: shutdown::Clock) -> anyhow
         m.shutdown().await;
     }
     refresher.abort();
+    lyric_sweeper.abort();
     if let Some(nightly) = nightly {
         nightly.abort();
     }

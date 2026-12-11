@@ -8,9 +8,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::{ApiError, ApiResult, Services, song_payload};
 use crate::catalog::{CollectionKind, CollectionSummary};
+use crate::lyric_search::StoredLyrics;
 use crate::search::Suggestion;
 use crate::search_history::{self, RecentSearch, SearchHistory};
 use crate::song::Song;
@@ -104,6 +106,27 @@ pub(super) async fn search(
             Ok(Json(found).into_response())
         }
     }
+}
+
+/// `GET /api/search/lyrics`: songs of the library (played or favorited) whose stored lyrics
+/// have a line the query matches. Never asks YouTube Music, so it answers when that is down;
+/// a query of fewer than 3 words is not a lyric search and finds nothing.
+pub(super) async fn search_lyrics(
+    State(app): State<Services>,
+    Query(params): Query<SearchParams>,
+) -> ApiResult<Json<Value>> {
+    let q = params.q.unwrap_or_default();
+    if q.trim().is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "q must not be blank".into(),
+        ));
+    }
+    let store = StoredLyrics::new(app.db.clone());
+    let hits = tokio::task::spawn_blocking(move || store.search(&q))
+        .await
+        .map_err(|e| anyhow::anyhow!("lyric search task: {e}"))??;
+    Ok(Json(song_payload(&app.offline, hits)))
 }
 
 /// Recent searches live in the shared database.

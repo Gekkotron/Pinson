@@ -24,6 +24,7 @@ pub mod hidden;
 pub mod history;
 pub mod import;
 pub mod loudness;
+pub mod lyric_search;
 pub mod lyrics;
 pub mod mcp;
 pub mod mixes;
