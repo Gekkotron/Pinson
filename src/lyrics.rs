@@ -264,6 +264,15 @@ impl LyricsService {
         Ok(found)
     }
 
+    /// [`LyricsService::lyrics`] for background work: answers from the cache when it can, but
+    /// never adds to it, so it can't push out the songs people are looking at.
+    pub async fn lyrics_uncached(&self, q: &LyricsQuery) -> anyhow::Result<Option<Lyrics>> {
+        if let Some(hit) = self.cache.lock().unwrap().entries.get(&q.video_id) {
+            return Ok(hit.clone());
+        }
+        self.resolve(q).await
+    }
+
     async fn resolve(&self, q: &LyricsQuery) -> anyhow::Result<Option<Lyrics>> {
         if let Some(rec) = self.lrclib.get(q).await?
             && duration_matches(&rec, q.duration_secs)
@@ -570,6 +579,39 @@ mod tests {
         q.video_id = "v0".into();
         svc.lyrics(&q).await.unwrap();
         assert_eq!(lrc.get_calls.load(Ordering::SeqCst), calls + 1);
+    }
+
+    #[tokio::test]
+    async fn the_lyric_sweeper_does_not_push_songs_out_of_the_cache() {
+        use crate::lyric_search::LyricFetcher;
+
+        let lrc = Arc::new(FakeLrc::default());
+        let cat = Arc::new(FakeCatalog::default());
+        let svc = service(&lrc, &cat);
+        // The song being viewed, then a full cache behind it.
+        for i in 0..CACHE_ENTRIES {
+            let mut q = query(None);
+            q.video_id = format!("v{i}");
+            svc.lyrics(&q).await.unwrap();
+        }
+        // The background sweeper fetches many other songs.
+        for i in 0..CACHE_ENTRIES {
+            let mut q = query(None);
+            q.video_id = format!("sweep{i}");
+            LyricFetcher::fetch(&svc, &q).await.unwrap();
+        }
+        let calls = lrc.get_calls.load(Ordering::SeqCst);
+        let mut q = query(None);
+        q.video_id = "v0".into();
+        svc.lyrics(&q).await.unwrap();
+        assert_eq!(
+            lrc.get_calls.load(Ordering::SeqCst),
+            calls,
+            "the oldest viewed song is still cached"
+        );
+        // A song the viewer already has is answered from the cache, without asking LRCLIB.
+        LyricFetcher::fetch(&svc, &q).await.unwrap();
+        assert_eq!(lrc.get_calls.load(Ordering::SeqCst), calls);
     }
 
     #[tokio::test]

@@ -7,7 +7,8 @@
 //! A query is a few remembered words, not an exact line, so a line matches when most of the
 //! query's words are in it (any order, a few typos allowed, case and accents ignored), and
 //! apostrophes only separate words: "d'la" is the words "d" and "la", and the query word "dla"
-//! still finds "d'la" (an elided one-letter word joins the word after it).
+//! still finds "d'la" (an elided one-letter word joins the word after it). A combining accent
+//! (lyrics stored decomposed, "e" then U+0301) belongs to its word, as in `lyric-match.js`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,6 +27,9 @@ use crate::song::Song;
 pub const MIN_WORDS: usize = 3;
 /// The share of the query's words a line must have.
 const MIN_SHARE: f64 = 0.6;
+/// Query words kept at most (about two lyric lines): a longer query is cut there, which bounds
+/// the work one search does on every stored line.
+pub const MAX_QUERY_WORDS: usize = 20;
 /// Songs a search lists at most.
 pub const MAX_HITS: usize = 10;
 /// Between two neighbouring lyric lines shown together.
@@ -55,11 +59,28 @@ struct Word {
     chars: Vec<char>,
 }
 
+/// A combining diacritical mark (U+0301 and the like): part of the word before it, not a
+/// separator. `char::is_alphanumeric` is false for these.
+fn is_combining_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
+}
+
 fn words(text: &str) -> Vec<Word> {
     let mut out = Vec::new();
     let mut from: Option<usize> = None;
     let mut push = |start: usize, end: usize| {
-        let folded = fold(&text[start..end]);
+        // Accents count for nothing, like the precomposed ones fold() drops.
+        let folded: String = fold(&text[start..end])
+            .chars()
+            .filter(|c| !is_combining_mark(*c))
+            .collect();
         out.push(Word {
             start,
             end,
@@ -68,7 +89,8 @@ fn words(text: &str) -> Vec<Word> {
         });
     };
     for (i, c) in text.char_indices() {
-        match (c.is_alphanumeric(), from) {
+        let in_word = c.is_alphanumeric() || (from.is_some() && is_combining_mark(c));
+        match (in_word, from) {
             (true, None) => from = Some(i),
             (false, Some(start)) => {
                 push(start, i);
@@ -222,9 +244,11 @@ pub struct LyricQuery {
 }
 
 impl LyricQuery {
-    /// `None` when the text has fewer than [`MIN_WORDS`] words.
+    /// `None` when the text has fewer than [`MIN_WORDS`] words. Keeps the first
+    /// [`MAX_QUERY_WORDS`] words.
     pub fn new(text: &str) -> Option<LyricQuery> {
-        let words = words(text);
+        let mut words = words(text);
+        words.truncate(MAX_QUERY_WORDS);
         if words.len() < MIN_WORDS {
             return None;
         }
@@ -252,6 +276,10 @@ impl LyricQuery {
         let mut best: Option<(LineMatch, bool)> = None;
         let mut consider = |shown: String, pair: bool| {
             let line = words(&shown);
+            // Each matched query word takes at least one lyric word.
+            if line.len() < self.need {
+                return;
+            }
             let al = align(&self.words, &line);
             if al.matched < self.need {
                 return;
@@ -455,8 +483,9 @@ pub trait LyricFetcher: Send + Sync {
 
 #[async_trait]
 impl LyricFetcher for LyricsService {
+    /// Leaves the lyrics view's cache as it is: the sweeper would push out the song on screen.
     async fn fetch(&self, q: &LyricsQuery) -> anyhow::Result<Option<Lyrics>> {
-        self.lyrics(q).await
+        self.lyrics_uncached(q).await
     }
 }
 
@@ -599,6 +628,45 @@ mod tests {
         assert_eq!(
             hit_line(text, "quon danse sous pluie").as_deref(),
             Some("Qu'on danse sous la pluie")
+        );
+    }
+
+    #[test]
+    fn decomposed_accents_stay_inside_their_word() {
+        // Stored in NFD: each accent is a separate combining mark (U+0301) after its letter.
+        let text = "Nous avons de\u{301}cide\u{301} de partir";
+        let m = LyricQuery::new("nous avons decide")
+            .unwrap()
+            .best_line(text)
+            .expect("the precomposed query finds the decomposed word");
+        assert!(
+            m.runs
+                .iter()
+                .any(|r| r.bold && r.text == "de\u{301}cide\u{301}"),
+            "the whole word is bold: {:?}",
+            m.runs
+        );
+    }
+
+    #[test]
+    fn a_very_long_query_keeps_only_its_first_words() {
+        let long = format!("counting paper boats {}", "lantern ".repeat(300));
+        let q = LyricQuery::new(&long).unwrap();
+        assert_eq!(q.words.len(), MAX_QUERY_WORDS);
+        assert_eq!(q.words[0].folded, "counting");
+        assert_eq!(q.need, 12, "60% of the words kept");
+    }
+
+    #[test]
+    fn a_line_shorter_than_the_need_is_not_a_hit() {
+        // 5 query words need 3; "paper boats" alone has only 2 words.
+        assert_eq!(
+            hit_line("paper boats", "paper boats drifting far away"),
+            None
+        );
+        assert_eq!(
+            hit_line("paper boats drifting", "paper boats drifting far away").as_deref(),
+            Some("paper boats drifting")
         );
     }
 
