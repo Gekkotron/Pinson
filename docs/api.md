@@ -285,7 +285,7 @@ Debounce the calls while the user types, drop any answer that is not for the lat
 
 Songs of the library whose stored lyrics have a line the query matches. Pinson fetches the lyrics of every song that was played or is a favorite in the background (about one song every few seconds, a new song within minutes of its first play) and keeps them in its database, so this only knows those songs, and it answers when YouTube Music is down. Use it next to `GET /api/search` and show its hits first, as "From your songs".
 
-Only a query of 3 or more words is a lyric search; a shorter one answers `[]`. Case, accents and punctuation do not count, a word of 4 or more letters may have a typo or two, the words may come in any order, and a line matches when at least 60% of the query's words (and at least 3) are in it; two neighbouring lines can answer together. A song whose title and artists already contain every query word is left out. Best matches come first, at most 10.
+Only a query of 3 or more words is a lyric search; a shorter one answers `[]`. Only its first 20 words count. Case, accents and punctuation do not count, a word of 4 or more letters may have a typo or two, the words may come in any order, and a line matches when at least 60% of the query's words (and at least 3) are in it; two neighbouring lines can answer together. A song whose title and artists already contain every query word is left out. Best matches come first, at most 10.
 
 Request:
 
