@@ -12,11 +12,18 @@ const TYPO_FROM = 5; // letters a query word needs before one typo is allowed
 const PAIR = ' / '; // between two neighbouring lyric lines shown together
 
 const WORD = /[\p{L}\p{M}\p{N}]+/gu;
-const fold = (w) => w.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+// Marks dropped after NFD; NFC then puts Hangul syllables back together, so a Korean word is
+// counted in syllables, not jamo.
+const fold = (w) => w.normalize('NFD').replace(/\p{M}/gu, '').normalize('NFC').toLowerCase();
 
-/** Each word of `text` with where it sits: `{ word, start, end }`, `word` folded. */
+/**
+ * Each word of `text` with where it sits: `{ word, start, end }`, `word` folded. A word that
+ * folds to nothing (a lone mark, as the U+FE0F of "❤️") is no word.
+ */
 function words(text) {
-  return [...text.matchAll(WORD)].map((m) => ({ word: fold(m[0]), start: m.index, end: m.index + m[0].length }));
+  return [...text.matchAll(WORD)]
+    .map((m) => ({ word: fold(m[0]), start: m.index, end: m.index + m[0].length }))
+    .filter((w) => w.word);
 }
 
 /** Whether a search looks long enough to be a lyric line: 3 words or more. */
