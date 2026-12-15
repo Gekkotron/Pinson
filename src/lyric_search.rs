@@ -10,7 +10,9 @@
 //! still finds "d'la" (an elided one-letter word joins the word after it). Words are cut and
 //! folded as in `lyric-match.js`: a word is letters, digits and combining marks (any
 //! General_Category=Mark, wherever it sits), and folding drops every mark after NFD, so "e"
-//! then U+0301, Hebrew points and Arabic harakat count for nothing.
+//! then U+0301, Hebrew points and Arabic harakat count for nothing. Folding recomposes (NFC)
+//! afterwards, so Hangul syllables stay whole, and a word left empty (a lone mark, as the
+//! U+FE0F of "❤️") is no word.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -67,11 +69,18 @@ fn words(text: &str) -> Vec<Word> {
     let mut out = Vec::new();
     let mut from: Option<usize> = None;
     let mut push = |start: usize, end: usize| {
-        // Marks count for nothing, like the precomposed accents fold() drops.
+        // Marks count for nothing, like the precomposed accents fold() drops. NFC then puts
+        // back together what NFD split without a mark: Hangul syllables, so a Korean word is
+        // counted (typo budget, elision) in syllables, not jamo.
         let folded: String = fold(&text[start..end])
             .nfd()
             .filter(|c| !is_combining_mark(*c))
+            .nfc()
             .collect();
+        // Only marks ("❤️" is a symbol then U+FE0F): no letter to match, so no word.
+        if folded.is_empty() {
+            return;
+        }
         out.push(Word {
             start,
             end,
@@ -668,6 +677,26 @@ mod tests {
             hit_line(text, "كتب الولد رسالة").as_deref(),
             Some("كَتَبَ الوَلَدُ رِسَالَةً طَوِيلَةً")
         );
+    }
+
+    #[test]
+    fn a_word_that_folds_to_nothing_is_no_word() {
+        // "❤️" is U+2764 (a symbol) then U+FE0F (a mark): the mark alone folds to "".
+        assert_eq!(folded("i \u{2764}\u{fe0f} you"), ["i", "you"]);
+        assert!(LyricQuery::new("\u{2764}\u{fe0f}\u{2764}\u{fe0f}\u{2764}\u{fe0f}").is_none());
+        assert!(LyricQuery::new("love you \u{2764}\u{fe0f}").is_none());
+        let q = LyricQuery::new("paper boats \u{2764}\u{fe0f} float").unwrap();
+        assert_eq!(q.words.len(), 3);
+    }
+
+    #[test]
+    fn hangul_syllables_stay_whole() {
+        // Stored in NFD, 사랑 is five conjoining jamo: it folds back to two syllables.
+        assert_eq!(folded("\u{1109}\u{1161}\u{1105}\u{1161}\u{11bc}"), ["사랑"]);
+        // Two syllables get no typo, so 사랑 (love) is not 사람 (person).
+        let text = "우리 사람 이야기";
+        assert_eq!(hit_line(text, "우리 사람 이야기").as_deref(), Some(text));
+        assert_eq!(hit_line(text, "우리 사랑 이야기"), None);
     }
 
     #[test]

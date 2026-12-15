@@ -83,6 +83,21 @@ test('queries under 3 words never match', () => {
   assert.equal(lyricQuery('a b c'), true);
 });
 
+test('a word that folds to nothing is no word', () => {
+  // "❤️" is U+2764 (a symbol) then U+FE0F (a mark): the mark alone folds to "".
+  assert.equal(lyricQuery('❤️❤️❤️'), false);
+  assert.equal(lyricQuery('love you ❤️'), false);
+  assert.equal(bestLyricMatch('yellow ❤️ ❤️ ❤️', ['❤️ ❤️ ❤️ boats'], song), null);
+});
+
+test('hangul syllables stay whole', () => {
+  // Two syllables get no typo, so 사랑 (love) is not 사람 (person).
+  assert.ok(bestLyricMatch('우리 사람 이야기', ['우리 사람 이야기'], song));
+  assert.equal(bestLyricMatch('우리 사랑 이야기', ['우리 사람 이야기'], song), null);
+  // Lyrics stored as conjoining jamo (NFD) still match.
+  assert.ok(bestLyricMatch('우리 사랑 이야기', [`우리 ${'사랑'.normalize('NFD')} 이야기`], song));
+});
+
 test('no lyrics, blank query: nothing', () => {
   assert.equal(bestLyricMatch('counting all the yellow boats', [], song), null);
   assert.equal(bestLyricMatch('   ', lines, song), null);
