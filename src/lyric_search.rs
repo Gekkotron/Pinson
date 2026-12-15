@@ -7,8 +7,10 @@
 //! A query is a few remembered words, not an exact line, so a line matches when most of the
 //! query's words are in it (any order, a few typos allowed, case and accents ignored), and
 //! apostrophes only separate words: "d'la" is the words "d" and "la", and the query word "dla"
-//! still finds "d'la" (an elided one-letter word joins the word after it). A combining accent
-//! (lyrics stored decomposed, "e" then U+0301) belongs to its word, as in `lyric-match.js`.
+//! still finds "d'la" (an elided one-letter word joins the word after it). Words are cut and
+//! folded as in `lyric-match.js`: a word is letters, digits and combining marks (any
+//! General_Category=Mark, wherever it sits), and folding drops every mark after NFD, so "e"
+//! then U+0301, Hebrew points and Arabic harakat count for nothing.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,6 +19,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use serde::Serialize;
 use tokio::task::JoinHandle;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use crate::db::Db;
 use crate::fuzzy::{fold, typo_budget};
@@ -59,26 +63,13 @@ struct Word {
     chars: Vec<char>,
 }
 
-/// A combining diacritical mark (U+0301 and the like): part of the word before it, not a
-/// separator. `char::is_alphanumeric` is false for these.
-fn is_combining_mark(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0300}'..='\u{036F}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{FE20}'..='\u{FE2F}'
-    )
-}
-
 fn words(text: &str) -> Vec<Word> {
     let mut out = Vec::new();
     let mut from: Option<usize> = None;
     let mut push = |start: usize, end: usize| {
-        // Accents count for nothing, like the precomposed ones fold() drops.
+        // Marks count for nothing, like the precomposed accents fold() drops.
         let folded: String = fold(&text[start..end])
-            .chars()
+            .nfd()
             .filter(|c| !is_combining_mark(*c))
             .collect();
         out.push(Word {
@@ -89,7 +80,7 @@ fn words(text: &str) -> Vec<Word> {
         });
     };
     for (i, c) in text.char_indices() {
-        let in_word = c.is_alphanumeric() || (from.is_some() && is_combining_mark(c));
+        let in_word = c.is_alphanumeric() || is_combining_mark(c);
         match (in_word, from) {
             (true, None) => from = Some(i),
             (false, Some(start)) => {
@@ -645,6 +636,37 @@ mod tests {
                 .any(|r| r.bold && r.text == "de\u{301}cide\u{301}"),
             "the whole word is bold: {:?}",
             m.runs
+        );
+    }
+
+    fn folded(text: &str) -> Vec<String> {
+        words(text).into_iter().map(|w| w.folded).collect()
+    }
+
+    #[test]
+    fn every_combining_mark_stays_inside_its_word() {
+        // Cyrillic titlo (U+0483, Mn) and hundred thousands sign (U+0488, Me): outside the
+        // Latin combining blocks, and neither alphanumeric.
+        assert_eq!(folded("сл\u{483}во ми\u{488}ръ"), ["слво", "миръ"]);
+        // A mark with no letter before it starts a word (and is bold with it), as in
+        // lyric-match.js.
+        let w = words("a \u{301}bc");
+        assert_eq!((w[1].start, w[1].folded.as_str()), (2, "bc"));
+    }
+
+    #[test]
+    fn hebrew_points_and_arabic_harakat_are_ignored_like_accents() {
+        // Pointed (vowel marks) vs unpointed spellings of the same made-up line.
+        assert_eq!(folded("שָׁלוֹם"), ["שלום"]);
+        assert_eq!(folded("كَتَبَ"), ["كتب"]);
+        let text = "שָׁלוֹם עַל הַגַּג הַלַּיְלָה\nكَتَبَ الوَلَدُ رِسَالَةً طَوِيلَةً";
+        assert_eq!(
+            hit_line(text, "שלום על הגג").as_deref(),
+            Some("שָׁלוֹם עַל הַגַּג הַלַּיְלָה")
+        );
+        assert_eq!(
+            hit_line(text, "كتب الولد رسالة").as_deref(),
+            Some("كَتَبَ الوَلَدُ رِسَالَةً طَوِيلَةً")
         );
     }
 

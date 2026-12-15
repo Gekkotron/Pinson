@@ -45,6 +45,8 @@ mdns-sd = "0.21"
 roxmltree = "0.21.2"
 socket2 = { version = "0.6", features = ["all"] }
 if-addrs = "0.15"
+# Unicode marks (General_Category=Mark) and NFD, for matching lyrics in any script.
+unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 # statvfs, for the free disk space the offline downloads need.
