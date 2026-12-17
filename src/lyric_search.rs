@@ -5,7 +5,9 @@
 //! lines a query matches without asking YouTube Music or LRCLIB anything, so it works offline.
 //!
 //! A query is a few remembered words, not an exact line, so a line matches when most of the
-//! query's words are in it (any order, a few typos allowed, case and accents ignored), and
+//! query's words are in it (any order, case and accents ignored, and one typo in a word of 5 or
+//! more letters, as `lyric-match.js`: a shorter word has too many neighbours, "lune" and "une",
+//! "bent" and "vent", to guess which one was meant), and
 //! apostrophes only separate words: "d'la" is the words "d" and "la", and the query word "dla"
 //! still finds "d'la" (an elided one-letter word joins the word after it). Words are cut and
 //! folded as in `lyric-match.js`: a word is letters, digits and combining marks (any
@@ -25,7 +27,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 use crate::db::Db;
-use crate::fuzzy::{fold, typo_budget};
+use crate::fuzzy::fold;
 use crate::lyrics::{Lyrics, LyricsQuery, LyricsService};
 use crate::song::Song;
 
@@ -33,6 +35,8 @@ use crate::song::Song;
 pub const MIN_WORDS: usize = 3;
 /// The share of the query's words a line must have.
 const MIN_SHARE: f64 = 0.6;
+/// Letters a query word needs before one typo is allowed (`TYPO_FROM` in lyric-match.js).
+const TYPO_FROM: usize = 5;
 /// Query words kept at most (about two lyric lines): a longer query is cut there, which bounds
 /// the work one search does on every stored line.
 pub const MAX_QUERY_WORDS: usize = 20;
@@ -61,7 +65,6 @@ const BUSY_EVERY: Duration = Duration::from_secs(30);
 struct Word {
     start: usize,
     end: usize,
-    folded: String,
     chars: Vec<char>,
 }
 
@@ -85,7 +88,6 @@ fn words(text: &str) -> Vec<Word> {
             start,
             end,
             chars: folded.chars().collect(),
-            folded,
         });
     };
     for (i, c) in text.char_indices() {
@@ -167,11 +169,10 @@ fn typos(q: &Word, w: &[char]) -> Option<usize> {
     if q.chars == w {
         return Some(0);
     }
-    let budget = typo_budget(&q.folded);
-    if budget == 0 || q.chars.len().abs_diff(w.len()) > budget {
+    if q.chars.len() < TYPO_FROM || q.chars.len().abs_diff(w.len()) > 1 {
         return None;
     }
-    Some(distance(&q.chars, w)).filter(|d| *d <= budget)
+    (distance(&q.chars, w) == 1).then_some(1)
 }
 
 /// How a line answers a query.
@@ -585,7 +586,7 @@ mod tests {
             Some("We were counting paper boats")
         );
         assert_eq!(
-            hit_line(HARBOUR, "COUNTIN PAPER BOTS").as_deref(),
+            hit_line(HARBOUR, "COUNTIN PAPER BOATS").as_deref(),
             Some("We were counting paper boats"),
             "a letter missing"
         );
@@ -611,6 +612,31 @@ mod tests {
     fn short_words_must_be_exact() {
         assert_eq!(hit_line("the cat sat on it", "the cot sat"), None);
         assert!(hit_line("the cat sat on it", "the cat sat").is_some());
+    }
+
+    #[test]
+    fn a_four_letter_word_is_never_matched_by_a_typo() {
+        // An artist and a title searched: "lune" is not "une", "bent" is not "vent" or "sent",
+        // and "amel" is not "a mal". Each line used to reach 3 of 5 words through these.
+        let query = "amel bent viser la lune";
+        assert_eq!(hit_line("Sous la lune un peu de vent", query), None);
+        assert_eq!(
+            hit_line("Elle a mal quand la nuit tombe sur une ville", query),
+            None
+        );
+        assert_eq!(hit_line("Dans la zone on sent une odeur", query), None);
+        assert_eq!(
+            hit_line("Ce soir on va viser la lune", query).as_deref(),
+            Some("Ce soir on va viser la lune")
+        );
+    }
+
+    #[test]
+    fn a_long_word_has_one_typo_at_most() {
+        // 5+ letters: one typo, as lyric-match.js. "lanterms" and "drifitng" are one away,
+        // "lnatrens" two (two swaps), so it no longer counts and 2 of 3 words is too few.
+        assert!(hit_line(HARBOUR, "lanterms drifitng down").is_some());
+        assert_eq!(hit_line(HARBOUR, "lnatrens drifitng down"), None);
     }
 
     #[test]
@@ -649,7 +675,10 @@ mod tests {
     }
 
     fn folded(text: &str) -> Vec<String> {
-        words(text).into_iter().map(|w| w.folded).collect()
+        words(text)
+            .into_iter()
+            .map(|w| w.chars.into_iter().collect())
+            .collect()
     }
 
     #[test]
@@ -660,7 +689,10 @@ mod tests {
         // A mark with no letter before it starts a word (and is bold with it), as in
         // lyric-match.js.
         let w = words("a \u{301}bc");
-        assert_eq!((w[1].start, w[1].folded.as_str()), (2, "bc"));
+        assert_eq!(
+            (w[1].start, w[1].chars.iter().collect::<String>().as_str()),
+            (2, "bc")
+        );
     }
 
     #[test]
@@ -704,7 +736,7 @@ mod tests {
         let long = format!("counting paper boats {}", "lantern ".repeat(300));
         let q = LyricQuery::new(&long).unwrap();
         assert_eq!(q.words.len(), MAX_QUERY_WORDS);
-        assert_eq!(q.words[0].folded, "counting");
+        assert_eq!(q.words[0].chars.iter().collect::<String>(), "counting");
         assert_eq!(q.need, 12, "60% of the words kept");
     }
 

@@ -142,9 +142,11 @@ export function renderSearch(el, { query }) {
     ]),
   );
 
-  // Songs of the library whose stored lyrics match, above the YouTube results.
+  // Songs of the library whose stored lyrics match, above the YouTube results: before the
+  // "Songs" heading, so that heading stays on top of the list it names. Inside the Songs section,
+  // so the phone's Songs chip shows both.
   const ownHits = h('div', { class: 'lyric-hits', hidden: true });
-  sections.songs.insertBefore(ownHits, sections.songs.querySelector('.search-body'));
+  sections.songs.prepend(ownHits);
   const results = h('div', { class: 'search-results' }, Object.values(sections));
   const recentList = h('ul', { class: 'recent-list', 'aria-label': 'Recent searches' });
   const recentBox = h(

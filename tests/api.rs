@@ -6850,8 +6850,8 @@ async fn lyric_search_finds_stored_lyrics_while_youtube_music_is_down() {
     let (status, _) = send(&app, "GET", "/api/search?q=counting+paper+boats", None).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "YouTube Music is down");
 
-    // two letters missing and a typo: still the same line
-    let (status, body) = get_json(&app, "/api/search/lyrics?q=countin+paper+bots").await;
+    // a letter missing (one typo in a word of 5+ letters): still the same line
+    let (status, body) = get_json(&app, "/api/search/lyrics?q=countin+paper+boats").await;
     assert_eq!(status, StatusCode::OK);
     let hits = body.as_array().unwrap();
     assert_eq!(hits.len(), 1);
