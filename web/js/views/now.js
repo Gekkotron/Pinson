@@ -2,6 +2,8 @@
 // Laptop: big glowing cover on the left, tabs Up next · Lyrics on the right (the player bar has the controls).
 // Phone: full screen with a Song · Lyrics switch, cover, title/artist/♥, progress, controls and an
 // "Up next" button that opens a sheet. The background is tinted from the cover colour.
+// Full-screen lyrics (button on the Lyrics tab / mode, saved per device): the laptop drops the cover
+// so the lyrics take the whole width; the phone drops the song controls so they fill the screen.
 
 import { animateCover } from '../animated-artwork.js';
 import {
@@ -27,6 +29,7 @@ import { store } from '../store.js';
 import { openSpeakers } from '../speakers.js';
 import { sleepButton } from '../sleep.js';
 import { keyDebugBox, listenRemote, loadCustomKeys, remoteSetupSeen } from '../tv-remote.js';
+import { lyricsFullOn, setLyricsFull } from '../lyrics-full.js';
 import { mountLyrics } from './lyrics.js';
 import { openRemoteSetup } from './remote-setup.js';
 import {
@@ -303,12 +306,26 @@ export function renderNow(el, page) {
     h('button', { type: 'button', class: 'now-mode', dataset: { mode }, onclick: () => setMode(mode) }, label);
 
   const modeSwitch = h('div', { class: 'now-switch', role: 'group', 'aria-label': 'View' }, modeBtn('song', 'Song'), modeBtn('lyrics', 'Lyrics'));
+  // Full-screen lyrics: one button in the phone top bar, one at the end of the laptop tab row.
+  let lyricsFull = lyricsFullOn();
+  const fullBtn = (cls) =>
+    iconButton('fullscreen', 'Full-screen lyrics', () => setFull(!lyricsFull), { cls: `now-full-btn ${cls}` });
+  const fullBtns = [fullBtn('now-full-phone'), fullBtn('now-full-laptop')];
+  const setFull = (on) => {
+    lyricsFull = on;
+    setLyricsFull(on);
+    root.classList.toggle('lyrics-full', on);
+    for (const b of fullBtns) {
+      b.setAttribute('aria-pressed', String(on));
+      b.replaceChildren(icon(on ? 'fullscreenExit' : 'fullscreen', { size: 24 }));
+    }
+  };
   const top = h(
     'div',
     { class: 'now-top' },
     iconButton('chevronDown', 'Close now playing', back, { size: 28 }),
     modeSwitch,
-    h('span', { class: 'now-top-spacer' }),
+    h('span', { class: 'now-top-spacer' }, fullBtns[0]),
   );
   const art = h('div', { class: 'now-art' });
   const title = h('div', { class: 'track-heading' });
@@ -364,7 +381,7 @@ export function renderNow(el, page) {
     icon('queue', { size: 20 }),
     h('span', { text: 'Up next' }),
   );
-  const tabs = h('div', { class: 'now-tabs', role: 'tablist' }, tabBtn('upnext', 'Up next'), tabBtn('lyrics', 'Lyrics'));
+  const tabs = h('div', { class: 'now-tabs' }, h('div', { class: 'now-tablist', role: 'tablist' }, tabBtn('upnext', 'Up next'), tabBtn('lyrics', 'Lyrics')), fullBtns[1]);
   const upnextPane = h('div', { class: 'now-pane now-upnext', role: 'tabpanel' });
   const lyricsPane = h('div', { class: 'now-pane now-lyrics', role: 'tabpanel' });
   const idle = h(
@@ -394,6 +411,7 @@ export function renderNow(el, page) {
   }
   setTab(laptopTab);
   setMode(phoneMode);
+  setFull(lyricsFull);
 
   // ---- updates ----
   let shownVideoId;

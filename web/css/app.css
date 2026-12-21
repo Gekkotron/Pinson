@@ -1030,7 +1030,7 @@ body.has-player .toast { bottom: calc(var(--tab-h) + var(--mini-h) + var(--safe-
       linear-gradient(180deg, color-mix(in srgb, var(--tint) calc(var(--wash) * 100%), var(--bg-solid)) 0%, color-mix(in srgb, var(--tint) calc(var(--wash) * 35%), var(--bg-solid)) 48%, var(--bg-solid) 92%);
   }
   .now-top { grid-area: top; display: flex; align-items: center; justify-content: space-between; height: 52px; margin: 0 -10px; }
-  .now-top-spacer { width: 44px; }
+  .now-top-spacer { display: flex; justify-content: center; width: 44px; }
   .now-switch { display: flex; padding: 3px; border-radius: 20px; background: var(--surface-3); }
   .now-mode {
     height: 32px;
@@ -1070,6 +1070,11 @@ body.has-player .toast { bottom: calc(var(--tab-h) + var(--mini-h) + var(--safe-
   }
   .now-upnext-btn:active { background: var(--press); }
   .now-tabs, .now-upnext { display: none; }
+  /* full-screen lyrics: the button sits in the top bar's right slot, only in Lyrics mode */
+  .now-full-phone { width: 44px; height: 44px; color: var(--text-2); }
+  .now[data-mode="song"] .now-full-phone, .now.is-idle .now-full-phone { visibility: hidden; }
+  /* on: only the top bar and the lyrics (plus "Playing on …"), the lyrics fill the screen */
+  .now.lyrics-full[data-mode="lyrics"] :is(.now-meta, .now-progress, .now-controls, .now-upnext-btn) { display: none; }
 }
 
 /* ================= laptop (layout A) ================= */
@@ -1267,12 +1272,21 @@ body.has-player .toast { bottom: calc(var(--tab-h) + var(--mini-h) + var(--safe-
     cursor: pointer;
     transition: color .15s, box-shadow .2s;
   }
+  .now-tablist { display: flex; flex: 1; }
   .now-tab:hover { color: var(--text); }
   .now-tab[aria-selected="true"] { color: var(--text); box-shadow: inset 0 -2px var(--accent); }
   .now-pane { grid-area: pane; min-height: 0; overflow-y: auto; padding: 8px 0 24px; }
   .now[data-tab="upnext"] .now-lyrics, .now[data-tab="lyrics"] .now-upnext { display: none; }
   .now .song-row.is-current { background: rgb(var(--ov) / 10%); }
   .now.is-idle .now-idle { grid-column: 1 / -1; grid-row: 1 / -1; }
+  /* full-screen lyrics: the button ends the tab row (Lyrics tab only); on, the cover goes and the
+     tabs and lyrics take the whole width, with bigger lines (the TV keeps its own size) */
+  .now-full-laptop { align-self: center; width: 44px; height: 44px; margin-left: 4px; color: var(--text-2); }
+  .now-full-laptop:hover { color: var(--text); }
+  .now[data-tab="upnext"] .now-full-laptop { display: none; }
+  .now.lyrics-full[data-tab="lyrics"] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tabs" "elsewhere" "pane"; }
+  .now.lyrics-full[data-tab="lyrics"] .now-art { display: none; }
+  .now.lyrics-full[data-tab="lyrics"]:not(.now-tv) .lyric:not(.gap) { font-size: clamp(24px, 2.4vw, 40px); }
   /* big screen (TV, via /lyrics): small cover (about a third of the width), big lyrics in the rest */
   .now.now-tv { grid-template-columns: minmax(0, 1fr) minmax(340px, 2fr); --size-pill-room: 160px; }
   .now.now-tv .now-art { width: min(100%, 44dvh); }
