@@ -1,7 +1,7 @@
 // Run with: node --test 'tests/web/*.test.mjs'
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scrollReveal, REVEAL_CLASS } from '../../web/js/scroll-reveal.js';
+import { scrollReveal, REVEAL_CLASS, SELF_SCROLL_MAX_MS } from '../../web/js/scroll-reveal.js';
 
 /** A stand-in for an element: just enough classList. */
 function fakeEl() {
@@ -151,6 +151,24 @@ test('the self-scroll window ends after a quiet spell when no scrollend comes (S
   assert.equal(r.scrolled(), false);
   clock.advance(200); // no scroll for 200 ms: the view's scroll is over
   assert.equal(r.scrolled(), true);
+});
+
+test('a thumb drag that starts during the view’s own scroll becomes the user’s at the fixed deadline', () => {
+  const el = fakeEl();
+  const clock = fakeClock();
+  const r = scrollReveal(el, { restMs: 4000, clock });
+  r.selfScrolling(); // the view starts its smooth scroll
+  r.hover(); // the mouse moves to the bar to grab it
+  // The drag interrupts the smooth scroll and sends only scroll events, every frame: no input ends
+  // the window, scrollend waits for the release, and each scroll pushes back the quiet spell.
+  let t = 0;
+  for (; t + 16 < SELF_SCROLL_MAX_MS; t += 16) {
+    clock.advance(16);
+    assert.equal(r.scrolled(), false);
+  }
+  clock.advance(SELF_SCROLL_MAX_MS - t);
+  assert.equal(r.scrolled(), true, 'the drag counts as the user’s: follow paused, bar kept shown');
+  assert.equal(el.classList.contains(REVEAL_CLASS), true);
 });
 
 test('user input ends the self-scroll window at once: a wheel or a grab takes over the scroll', () => {

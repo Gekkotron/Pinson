@@ -264,7 +264,8 @@ export function mountLyrics(pane, root) {
   // Dragging the thumb sends only scrolls: they keep a shown scrollbar shown (see scroll-reveal.js),
   // and pause the follow like any input, so it does not hide the bar and pull the pane back mid-drag.
   // Only a scroll while the bar is shown counts, and never one of the view's own scrolls (it calls
-  // selfScrolling() before each; scrollend closes that window).
+  // selfScrolling() before each; scrollend or a fixed deadline closes that window, so a drag that
+  // starts mid-scroll still counts once the deadline passes).
   const scrolled = () => {
     if (!reveal.scrolled()) return;
     lastUser = performance.now();
