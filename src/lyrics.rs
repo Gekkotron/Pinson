@@ -22,6 +22,9 @@ const VOTE_MIN_RECORDS: usize = 3;
 const VOTE_AGREE_MS: u64 = 400;
 /// …and this much closer than the record LRCLIB matched, which keeps it on anything less.
 const VOTE_MARGIN_MS: u64 = 300;
+/// Uploads that agree still differ by a few ms, so scores this close to the best (ms) count as a
+/// tie, which goes to the upload with the most sung lines.
+const VOTE_TIE_MS: u64 = 100;
 /// How alike an upload's words must be to the matched record's (Dice, 0–1) to get a vote: other
 /// songs from the fuzzy search, translations and romanisations stay out, and so do partial uploads.
 const VOTE_MIN_TEXT_SIMILARITY: f64 = 0.6;
@@ -403,8 +406,9 @@ fn lower_median(mut v: Vec<u64>) -> u64 {
 /// Which of `times` to serve: 0 (the matched record) unless another agrees with at least half of
 /// the others within [`VOTE_AGREE_MS`] and beats the matched record by [`VOTE_MARGIN_MS`]. Each
 /// pair is measured both ways, so an upload that stops before half the song sits far from the
-/// full ones. One that stops later times like them on the lines it has, so ties go to the upload
-/// with the most sung lines.
+/// full ones. One that stops later times like them on the lines it has, and can even score a few
+/// ms better from jitter, so among those within [`VOTE_TIE_MS`] of the best the upload with the
+/// most sung lines wins.
 fn agreed_index(times: &[Vec<u64>]) -> usize {
     let scores: Vec<u64> = (0..times.len())
         .map(|i| {
@@ -419,19 +423,18 @@ fn agreed_index(times: &[Vec<u64>]) -> usize {
             )
         })
         .collect();
-    let Some(best) =
-        (0..times.len()).min_by_key(|&i| (scores[i], std::cmp::Reverse(times[i].len())))
-    else {
+    let agreed = |i: &usize| {
+        *i != 0
+            && scores[*i] <= VOTE_AGREE_MS
+            && scores[0] >= scores[*i].saturating_add(VOTE_MARGIN_MS)
+    };
+    let Some(best) = (0..times.len()).filter(agreed).map(|i| scores[i]).min() else {
         return 0;
     };
-    if best != 0
-        && scores[best] <= VOTE_AGREE_MS
-        && scores[0] >= scores[best].saturating_add(VOTE_MARGIN_MS)
-    {
-        best
-    } else {
-        0
-    }
+    (0..times.len())
+        .filter(|i| agreed(i) && scores[*i] <= best + VOTE_TIE_MS)
+        .min_by_key(|&i| (std::cmp::Reverse(times[i].len()), scores[i]))
+        .unwrap_or(0)
 }
 
 /// The lyric's words, lowercased, with how often each is sung.
@@ -467,21 +470,24 @@ fn text_similarity(a: &HashMap<String, usize>, b: &HashMap<String, usize>) -> f6
 fn agreed_timing(found: Lyrics, records: &[LrcRecord], song_secs: Option<u32>) -> Lyrics {
     let found_words = word_counts(&found.lines);
     let found_sung = sung_times(&found.lines).len();
+    let mut times = vec![sung_times(&found.lines)];
     let mut candidates = vec![found];
     for rec in records.iter().filter(|r| duration_matches(r, song_secs)) {
         if let Some(l) = lyrics_from_record(&candidates[0].video_id, rec)
             && l.synced
-            && !candidates.iter().any(|c| c.lines == l.lines) // a copy is the same opinion
-            && sung_times(&l.lines).len() * 100 >= found_sung * VOTE_MIN_LINE_SHARE_PERCENT
+            && let sung = sung_times(&l.lines)
+            // The same timing is the same opinion, even re-uploaded with a typo fixed.
+            && !times.contains(&sung)
+            && sung.len() * 100 >= found_sung * VOTE_MIN_LINE_SHARE_PERCENT
             && text_similarity(&found_words, &word_counts(&l.lines)) >= VOTE_MIN_TEXT_SIMILARITY
         {
+            times.push(sung);
             candidates.push(l);
         }
     }
     if candidates.len() < VOTE_MIN_RECORDS {
         return candidates.swap_remove(0);
     }
-    let times: Vec<Vec<u64>> = candidates.iter().map(|c| sung_times(&c.lines)).collect();
     candidates.swap_remove(agreed_index(&times))
 }
 
@@ -526,7 +532,10 @@ impl LyricsService {
     }
 
     async fn resolve(&self, q: &LyricsQuery) -> anyhow::Result<Option<Lyrics>> {
-        if let Some(rec) = self.lrclib.get(q).await?
+        // The search checks a synced match's timing, or stands in when there is no match: ask
+        // both at once so a slow LRCLIB costs one wait, not two.
+        let (got, searched) = tokio::join!(self.lrclib.get(q), self.lrclib.search(q));
+        if let Some(rec) = got?
             && duration_matches(&rec, q.duration_secs)
             && let Some(found) = lyrics_from_record(&q.video_id, &rec)
         {
@@ -534,14 +543,14 @@ impl LyricsService {
                 return Ok(Some(found));
             }
             // Check its timing against the other uploads; without them it stands.
-            let others = self.lrclib.search(q).await.unwrap_or_else(|e| {
+            let others = searched.unwrap_or_else(|e| {
                 tracing::warn!(video = %q.video_id, "lyrics timing check skipped: {e:#}");
                 Vec::new()
             });
             return Ok(Some(agreed_timing(found, &others, q.duration_secs)));
         }
         // Not found, or a different cut of the song: look through the search.
-        let records = self.lrclib.search(q).await?;
+        let records = searched?;
         let first = records
             .iter()
             .filter(|r| duration_matches(r, q.duration_secs))
@@ -733,16 +742,24 @@ mod tests {
         searches: Mutex<VecDeque<anyhow::Result<Vec<LrcRecord>>>>,
         get_calls: AtomicUsize,
         search_calls: AtomicUsize,
+        /// When set, `get` and `search` each wait here until the other has started.
+        meet: Option<tokio::sync::Barrier>,
     }
 
     #[async_trait]
     impl LrcLibApi for FakeLrc {
         async fn get(&self, _q: &LyricsQuery) -> anyhow::Result<Option<LrcRecord>> {
             self.get_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(meet) = &self.meet {
+                meet.wait().await;
+            }
             self.gets.lock().unwrap().pop_front().unwrap_or(Ok(None))
         }
         async fn search(&self, _q: &LyricsQuery) -> anyhow::Result<Vec<LrcRecord>> {
             self.search_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(meet) = &self.meet {
+                meet.wait().await;
+            }
             self.searches
                 .lock()
                 .unwrap()
@@ -944,6 +961,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn re_uploads_of_one_timing_with_text_edits_vote_once() {
+        // The same sloppy-or-not timing uploaded again with a capital, a full stop or a typo
+        // fixed is still one opinion about when the lines are sung.
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(189.0, "late", LATE))));
+        lrc.searches.lock().unwrap().push_back(Ok(vec![
+            synced_rec_with(189.0, "a", WORDS, GOOD_A),
+            synced_rec_with(189.0, "a", "We walk the open road.", GOOD_A),
+            synced_rec_with(189.0, "a", "we walk the open raod", GOOD_A),
+        ]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_tag(&l), "late");
+    }
+
+    #[tokio::test]
+    async fn the_get_and_the_check_search_run_at_the_same_time() {
+        // Each call waits for the other to start: one after the other would never finish.
+        let lrc = Arc::new(FakeLrc {
+            meet: Some(tokio::sync::Barrier::new(2)),
+            ..FakeLrc::default()
+        });
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(189.0, "late", LATE))));
+        lrc.searches.lock().unwrap().push_back(Ok(vec![
+            synced_rec(189.0, "a", GOOD_A),
+            synced_rec(189.0, "b", GOOD_B),
+        ]));
+        let cat = Arc::new(FakeCatalog::default());
+        let svc = service(&lrc, &cat);
+        let l = tokio::time::timeout(Duration::from_secs(5), svc.lyrics(&query(Some(190))))
+            .await
+            .expect("get and search ran one after the other")
+            .unwrap()
+            .unwrap();
+        assert!(["a", "b"].contains(&first_tag(&l)), "{l:?}");
+    }
+
+    #[tokio::test]
     async fn a_failed_check_search_keeps_the_get_record() {
         let lrc = Arc::new(FakeLrc::default());
         lrc.gets
@@ -1055,6 +1120,30 @@ mod tests {
             2
         );
         assert_eq!(agreed_index(&[late, full, first_45]), 1);
+    }
+
+    #[test]
+    fn near_ties_go_to_the_upload_with_the_most_lines() {
+        // Uploads that agree differ by a few ms, so a shorter one can score a hair better than
+        // the full ones: here 20 ms against 30 ms for a 54-line upload that drops the outro.
+        let full = every(10_000, 3_000, 60);
+        let shift = |by: u64, n: usize| -> Vec<u64> { full[..n].iter().map(|t| t + by).collect() };
+        let times = [shift(1_500, 60), shift(0, 60), shift(20, 54), shift(30, 60)];
+        let best = agreed_index(&times);
+        assert!([1, 3].contains(&best), "served {best}");
+    }
+
+    #[test]
+    fn a_longer_upload_does_not_beat_clearly_better_timing() {
+        // A 66-line upload (6 lines split in two) 250 ms off is not a near tie with ones 0-20 ms
+        // apart: the better timed one is served.
+        let full = every(10_000, 3_000, 60);
+        let shift = |by: u64| -> Vec<u64> { full.iter().map(|t| t + by).collect() };
+        let mut split = shift(250);
+        split.extend(full[..6].iter().map(|t| t + 1_750));
+        split.sort_unstable();
+        let times = [shift(1_500), shift(0), shift(20), split, shift(10)];
+        assert_eq!(agreed_index(&times), 4);
     }
 
     #[tokio::test]
