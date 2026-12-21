@@ -19,7 +19,7 @@ Pinson (French for chaffinch, as in *gai comme un pinson*) is a small house musi
 - Keeps every song you play; find one again in Recently played (search it, grouped by day).
 - Health page: shows whether YouTube playback works (a one-tap check), the Pinson version and the git commit it was built from, the yt-dlp, ffmpeg and deno versions, and the recent warnings and errors, and updates yt-dlp from the phone. When 3 songs in a row fail to open, Pinson runs the check itself. If YouTube playback is broken, the app shows a banner that leads to the update, MQTT tells the home hub, and autoplay plays favorites saved on the server until a check passes again.
 - Stores your own playlists (create, rename, reorder, save an album as a playlist).
-- Shows synced lyrics from LRCLIB, with plain lyrics from LRCLIB or YouTube Music as a fallback.
+- Shows synced lyrics from LRCLIB, with plain lyrics from LRCLIB or YouTube Music as a fallback. The full-screen button on the lyrics hides the cover (laptop) or the song controls (phone), so the lyrics take the whole width.
 - Lets an AI assistant (Claude Code, Codex) read your listening history, build playlists and control playback; see [AI assistant (MCP)](#ai-assistant-mcp).
 - Plays the queue on the output you choose: this browser tab ("This device"), the home speakers through `nidoo-sound`, Snapcast clients, Chromecast devices, UPnP/DLNA renderers and Sonos speakers, AirPlay speakers, a `/stream.mp3` link for VLC or a browser, this computer's sound card, or a log-only output for trying it out.
 
