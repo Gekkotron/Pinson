@@ -93,3 +93,32 @@ test('stop() clears the timer and the class', () => {
   assert.equal(el.classList.contains(REVEAL_CLASS), false);
   assert.equal(clock.pending(), 0);
 });
+
+test('a scroll keeps a shown scrollbar shown: dragging the thumb past the rest does not hide it', () => {
+  const el = fakeEl();
+  const clock = fakeClock();
+  const r = scrollReveal(el, { restMs: 4000, clock });
+  r.show(); // the mouse over the pane, then it grabs the thumb: no more input events, only scrolls
+  for (let t = 0; t < 10; t++) {
+    clock.advance(1000);
+    r.scrolled();
+  }
+  assert.equal(el.classList.contains(REVEAL_CLASS), true);
+  assert.equal(clock.pending(), 1, 'one timer at a time');
+  clock.advance(4000);
+  assert.equal(el.classList.contains(REVEAL_CLASS), false, 'hides at the rest after the last scroll');
+});
+
+test('a scroll never reveals a hidden scrollbar: the view scrolling itself stays bar-free', () => {
+  const el = fakeEl();
+  const clock = fakeClock();
+  const r = scrollReveal(el, { restMs: 4000, clock });
+  r.scrolled();
+  assert.equal(el.classList.contains(REVEAL_CLASS), false);
+  r.show();
+  r.hide(); // the view is about to scroll itself; its smooth scroll then sends scroll events
+  r.scrolled();
+  r.scrolled();
+  assert.equal(el.classList.contains(REVEAL_CLASS), false);
+  assert.equal(clock.pending(), 0);
+});
