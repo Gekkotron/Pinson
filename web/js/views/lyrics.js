@@ -208,7 +208,7 @@ export function mountLyrics(pane, root) {
       }
       if (needScroll && performance.now() - lastUser > FOLLOW_PAUSE_MS) {
         // Back before the first line (previous restarted the song): reset to the top.
-        reveal.hide(); // our own scroll: no scrollbar
+        reveal.selfScrolling(); // our own scroll: no scrollbar, and its scroll events are not the user
         if (applied >= 0) scrollToCurrent(!instantScroll);
         else scrollToTop(!instantScroll);
         instantScroll = false;
@@ -255,20 +255,24 @@ export function mountLyrics(pane, root) {
   };
   const userEvents = ['wheel', 'touchstart', 'touchmove', 'pointerdown', 'keydown'];
   for (const ev of userEvents) pane.addEventListener(ev, touched, { passive: true });
-  // A mouse moving over the lyrics shows the scrollbar too (to grab it), without pausing the follow.
+  // A mouse moving over the lyrics shows the scrollbar too (to grab it), without pausing the follow:
+  // hover() does not end the self-scroll window, so the rest of our own smooth scroll stays ours.
   const mouseMoved = (e) => {
-    if (e.pointerType === 'mouse') reveal.show();
+    if (e.pointerType === 'mouse') reveal.hover();
   };
   pane.addEventListener('pointermove', mouseMoved, { passive: true });
   // Dragging the thumb sends only scrolls: they keep a shown scrollbar shown (see scroll-reveal.js),
   // and pause the follow like any input, so it does not hide the bar and pull the pane back mid-drag.
-  // Only a scroll while the bar is shown counts: the view calls hide() before scrolling itself.
+  // Only a scroll while the bar is shown counts, and never one of the view's own scrolls (it calls
+  // selfScrolling() before each; scrollend or a fixed deadline closes that window, so a drag that
+  // starts mid-scroll still counts once the deadline passes).
   const scrolled = () => {
     if (!reveal.scrolled()) return;
     lastUser = performance.now();
     needScroll = applied >= 0;
   };
   pane.addEventListener('scroll', scrolled, { passive: true });
+  pane.addEventListener('scrollend', reveal.scrollEnded, { passive: true });
   const obs = new MutationObserver(kick);
   obs.observe(root, { attributes: true, attributeFilter: ['data-tab', 'data-mode'] });
   document.addEventListener('visibilitychange', kick);
@@ -287,6 +291,7 @@ export function mountLyrics(pane, root) {
     for (const ev of userEvents) pane.removeEventListener(ev, touched);
     pane.removeEventListener('pointermove', mouseMoved);
     pane.removeEventListener('scroll', scrolled);
+    pane.removeEventListener('scrollend', reveal.scrollEnded);
     reveal.stop();
     if (rafId) cancelAnimationFrame(rafId);
     rafId = 0;
