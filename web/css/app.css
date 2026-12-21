@@ -1304,6 +1304,8 @@ body.has-player .toast { bottom: calc(var(--tab-h) + var(--mini-h) + var(--safe-
   .now.lyrics-full[data-tab="lyrics"] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tabs" "elsewhere" "pane"; }
   .now.lyrics-full[data-tab="lyrics"] .now-art { display: none; }
   .now.lyrics-full[data-tab="lyrics"]:not(.now-tv) .lyric:not(.gap) { font-size: clamp(24px, 2.4vw, 40px); }
+  /* plain (unsynced) lyrics grow too, keeping their usual 3:4 size to synced lines (18 vs 24px) */
+  .now.lyrics-full[data-tab="lyrics"]:not(.now-tv) .lyrics-plain { font-size: clamp(18px, 1.8vw, 30px); }
   /* big screen (TV, via /lyrics): small cover (about a third of the width), big lyrics in the rest */
   .now.now-tv { grid-template-columns: minmax(0, 1fr) minmax(340px, 2fr); --size-pill-room: 160px; }
   .now.now-tv .now-art { width: min(100%, 44dvh); }
