@@ -1,0 +1,32 @@
+// Shows a pane's scrollbar only while the user scrolls it. A pane that scrolls itself (the synced
+// lyrics follow the song) would otherwise flash its scrollbar on every one of those scrolls. The CSS
+// hides the bar unless the pane has REVEAL_CLASS; this toggles that class.
+
+export const REVEAL_CLASS = 'user-scroll';
+
+const realClock = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (id) => clearTimeout(id),
+};
+
+/**
+ * `show()` on user input: the class stays until `restMs` after the last input. `hide()` removes it at
+ * once (call it right before the pane scrolls itself). `stop()` on unmount.
+ */
+export function scrollReveal(el, { restMs, clock = realClock }) {
+  let timer = 0;
+  const clear = () => {
+    if (timer) clock.clearTimeout(timer);
+    timer = 0;
+  };
+  const hide = () => {
+    clear();
+    el.classList.remove(REVEAL_CLASS);
+  };
+  const show = () => {
+    clear();
+    el.classList.add(REVEAL_CLASS);
+    timer = clock.setTimeout(hide, restMs);
+  };
+  return { show, hide, stop: hide };
+}

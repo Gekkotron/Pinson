@@ -802,6 +802,20 @@ svg.icon { display: block; fill: currentColor; flex: none; }
 .lyrics-loading i:nth-child(4) { width: 80%; animation-delay: .45s; }
 @keyframes lyric-pulse { 50% { opacity: .4; } }
 .now-lyrics { overflow-x: hidden; }
+/* the synced lyrics scroll themselves to follow the song: the scrollbar shows only while the user
+   scrolls (.user-scroll, set by scroll-reveal.js). Transparent rather than gone, so the lines keep
+   their width and never rewrap when it comes and goes. */
+.now-lyrics:not(.user-scroll) { scrollbar-color: transparent transparent; }
+/* touch screens draw overlay bars (no width to keep), and browsers without scrollbar-color (Safari)
+   can only hide the bar */
+@media (pointer: coarse) {
+  .now-lyrics:not(.user-scroll) { scrollbar-width: none; }
+  .now-lyrics:not(.user-scroll)::-webkit-scrollbar { display: none; }
+}
+@supports not (scrollbar-color: auto) {
+  .now-lyrics:not(.user-scroll) { scrollbar-width: none; }
+  .now-lyrics:not(.user-scroll)::-webkit-scrollbar { display: none; }
+}
 .lyrics-synced { padding: 4px 0 0; }
 .lyrics-tail { height: 60%; min-height: 240px; }
 .lyric {
