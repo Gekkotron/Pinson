@@ -867,6 +867,9 @@ svg.icon { display: block; fill: currentColor; flex: none; }
 .lyric.future { color: rgb(var(--ov) / 30%); }
 .lyric.past { color: rgb(var(--ov) / 50%); }
 .lyric.current { color: var(--text); transform: scale(1.08); }
+/* karaoke: on the current line, the words light up as they are sung (lyrics.js, lyric-words.js) */
+.lyric.current .w { color: rgb(var(--ov) / 45%); transition: color .15s; }
+.lyric.current .w.sung { color: var(--text); }
 /* a click on a synced line jumps there */
 .lyric:not(.gap) { cursor: pointer; }
 @media (hover: hover) {
