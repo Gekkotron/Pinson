@@ -26,11 +26,12 @@ const realClock = {
  *
  * `selfScrolling()` right before the pane scrolls itself: it hides the bar and opens a self-scroll
  * window, which `scrollEnded()` (scrollend), user input (`show()`), SELF_SCROLL_QUIET_MS without a
- * scroll event, or SELF_SCROLL_MAX_MS after it opened (scroll events never extend that) closes. `scrolled()` on every scroll event: outside that window it restarts the rest
- * only while the class is there, so dragging the scrollbar thumb (scrolls but no input events) keeps
- * the bar shown, while the pane's own scrolls never show it. Inside the window it is never the user,
- * even if a hover re-showed the bar mid-scroll. It returns true for a user scroll, so the caller can
- * treat it as input too. `stop()` on unmount.
+ * scroll event, or SELF_SCROLL_MAX_MS after it opened (scroll events never extend that) closes.
+ * `scrolled()` on every scroll event: outside that window it restarts the rest only while the class
+ * is there, so dragging the scrollbar thumb (scrolls but no input events) keeps the bar shown, while
+ * the pane's own scrolls never show it. Inside the window it is never the user, even if a hover
+ * re-showed the bar mid-scroll. It returns true for a user scroll, so the caller can treat it as
+ * input too. `stop()` on unmount.
  */
 export function scrollReveal(el, { restMs, clock = realClock }) {
   let timer = 0;
