@@ -15,6 +15,20 @@ use crate::catalog::Catalog;
 const CACHE_ENTRIES: usize = 200;
 /// How far an LRCLIB record's length may differ from the song's.
 const DURATION_TOLERANCE_SECS: f64 = 3.0;
+/// Synced uploads of one cut needed before their line times are put to a vote: with fewer, one
+/// sloppy upload can't be told from a good one.
+const VOTE_MIN_RECORDS: usize = 3;
+/// The vote's winner must sit this close (median, ms) to the other uploads to count as agreed.
+const VOTE_AGREE_MS: u64 = 400;
+/// …and this much closer than the record LRCLIB matched, which keeps it on anything less.
+const VOTE_MARGIN_MS: u64 = 300;
+/// How alike an upload's words must be to the matched record's (Dice, 0–1) to get a vote: other
+/// songs from the fuzzy search, translations and romanisations stay out, and so do partial uploads.
+const VOTE_MIN_TEXT_SIMILARITY: f64 = 0.6;
+/// Sung lines an upload needs, as a share (percent) of the matched record's, to get a vote. An
+/// upload that drops its last chorus or outro passes the text check and times like the full ones
+/// on the lines it has, but serving it would end the lyrics early.
+const VOTE_MIN_LINE_SHARE_PERCENT: usize = 90;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -344,6 +358,129 @@ fn duration_matches(rec: &LrcRecord, song_secs: Option<u32>) -> bool {
     }
 }
 
+/// The start times of the lines that have words (blank lines are spacing, which uploads differ on).
+fn sung_times(lines: &[LyricLine]) -> Vec<u64> {
+    lines
+        .iter()
+        .filter(|l| !l.text.trim().is_empty())
+        .map(|l| l.time_ms)
+        .collect()
+}
+
+fn median(mut v: Vec<u64>) -> u64 {
+    v.sort_unstable();
+    v.get(v.len() / 2).copied().unwrap_or(u64::MAX)
+}
+
+/// How far `a`'s lines sit from `b`'s: the median, over `a`'s lines, of the distance to the
+/// nearest line of `b` (sorted). Nearest-line matching copes with uploads that split lines
+/// differently.
+fn timing_distance(a: &[u64], b: &[u64]) -> u64 {
+    median(
+        a.iter()
+            .filter_map(|&t| {
+                let i = b.partition_point(|&x| x < t);
+                let after = b.get(i).map(|&x| x - t);
+                let before = i.checked_sub(1).map(|j| t - b[j]);
+                after.into_iter().chain(before).min()
+            })
+            .collect(),
+    )
+}
+
+/// The lower median: with an even count, the smaller of the middle two.
+fn lower_median(mut v: Vec<u64>) -> u64 {
+    v.sort_unstable();
+    v.get(v.len().saturating_sub(1) / 2)
+        .copied()
+        .unwrap_or(u64::MAX)
+}
+
+/// Which of `times` to serve: 0 (the matched record) unless another agrees with at least half of
+/// the others within [`VOTE_AGREE_MS`] and beats the matched record by [`VOTE_MARGIN_MS`]. Each
+/// pair is measured both ways, so an upload that stops before half the song sits far from the
+/// full ones. One that stops later times like them on the lines it has, so ties go to the upload
+/// with the most sung lines.
+fn agreed_index(times: &[Vec<u64>]) -> usize {
+    let scores: Vec<u64> = (0..times.len())
+        .map(|i| {
+            lower_median(
+                (0..times.len())
+                    .filter(|&j| j != i)
+                    .map(|j| {
+                        timing_distance(&times[i], &times[j])
+                            .max(timing_distance(&times[j], &times[i]))
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    let Some(best) =
+        (0..times.len()).min_by_key(|&i| (scores[i], std::cmp::Reverse(times[i].len())))
+    else {
+        return 0;
+    };
+    if best != 0
+        && scores[best] <= VOTE_AGREE_MS
+        && scores[0] >= scores[best].saturating_add(VOTE_MARGIN_MS)
+    {
+        best
+    } else {
+        0
+    }
+}
+
+/// The lyric's words, lowercased, with how often each is sung.
+fn word_counts(lines: &[LyricLine]) -> HashMap<String, usize> {
+    let mut counts = HashMap::new();
+    for l in lines {
+        for w in l.text.split(|c: char| !c.is_alphanumeric()) {
+            if !w.is_empty() {
+                *counts.entry(w.to_lowercase()).or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// How alike two lyrics' words are: shared words (counted with repeats) over all words, 0 to 1.
+fn text_similarity(a: &HashMap<String, usize>, b: &HashMap<String, usize>) -> f64 {
+    let total: usize = a.values().sum::<usize>() + b.values().sum::<usize>();
+    if total == 0 {
+        return 0.0;
+    }
+    let shared: usize = a
+        .iter()
+        .map(|(w, &n)| n.min(b.get(w).copied().unwrap_or(0)))
+        .sum();
+    2.0 * shared as f64 / total as f64
+}
+
+/// `found` (synced), or the synced upload of the same lyrics and cut in `records` whose line
+/// times agree with the other uploads clearly better than `found`'s. LRCLIB's best text match can
+/// be a sloppy upload whose lines are a second or two late; the uploads that agree with each other
+/// are the ones that follow the song.
+fn agreed_timing(found: Lyrics, records: &[LrcRecord], song_secs: Option<u32>) -> Lyrics {
+    let found_words = word_counts(&found.lines);
+    let found_sung = sung_times(&found.lines).len();
+    let mut candidates = vec![found];
+    for rec in records.iter().filter(|r| duration_matches(r, song_secs)) {
+        if let Some(l) = lyrics_from_record(&candidates[0].video_id, rec)
+            && l.synced
+            && !candidates.iter().any(|c| c.lines == l.lines) // a copy is the same opinion
+            && sung_times(&l.lines).len() * 100 >= found_sung * VOTE_MIN_LINE_SHARE_PERCENT
+            && text_similarity(&found_words, &word_counts(&l.lines)) >= VOTE_MIN_TEXT_SIMILARITY
+        {
+            candidates.push(l);
+        }
+    }
+    if candidates.len() < VOTE_MIN_RECORDS {
+        return candidates.swap_remove(0);
+    }
+    let times: Vec<Vec<u64>> = candidates.iter().map(|c| sung_times(&c.lines)).collect();
+    candidates.swap_remove(agreed_index(&times))
+}
+
 impl LyricsService {
     pub fn new(lrclib: Arc<dyn LrcLibApi>, catalog: Arc<dyn Catalog>) -> Self {
         Self {
@@ -389,15 +526,27 @@ impl LyricsService {
             && duration_matches(&rec, q.duration_secs)
             && let Some(found) = lyrics_from_record(&q.video_id, &rec)
         {
-            return Ok(Some(found));
-        }
-        // Not found, or a different cut of the song: look through the search.
-        for rec in self.lrclib.search(q).await? {
-            if duration_matches(&rec, q.duration_secs)
-                && let Some(found) = lyrics_from_record(&q.video_id, &rec)
-            {
+            if !found.synced {
                 return Ok(Some(found));
             }
+            // Check its timing against the other uploads; without them it stands.
+            let others = self.lrclib.search(q).await.unwrap_or_else(|e| {
+                tracing::warn!(video = %q.video_id, "lyrics timing check skipped: {e:#}");
+                Vec::new()
+            });
+            return Ok(Some(agreed_timing(found, &others, q.duration_secs)));
+        }
+        // Not found, or a different cut of the song: look through the search.
+        let records = self.lrclib.search(q).await?;
+        let first = records
+            .iter()
+            .filter(|r| duration_matches(r, q.duration_secs))
+            .find_map(|r| lyrics_from_record(&q.video_id, r));
+        if let Some(found) = first {
+            if !found.synced {
+                return Ok(Some(found));
+            }
+            return Ok(Some(agreed_timing(found, &records, q.duration_secs)));
         }
         Ok(self
             .catalog
@@ -666,7 +815,300 @@ mod tests {
         assert_eq!(l.source, LyricsSource::Lrclib);
         assert!(l.synced);
         assert_eq!(l.lines, vec![line(1000, "Hi"), line(2000, "There")]);
-        assert_eq!(lrc.search_calls.load(Ordering::SeqCst), 0);
+        // The search is read too, to check the record's timing against the other uploads.
+        assert_eq!(lrc.search_calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// The (made-up) words every test upload of one song shares.
+    const WORDS: &str = "we walk the open road";
+
+    /// An LRC whose lines `tag 1 words`, `tag 2 words`... start at `times` (seconds).
+    fn lrc_with(tag: &str, words: &str, times: &[f64]) -> String {
+        times
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let cs = (t * 100.0).round() as u64;
+                format!(
+                    "[{:02}:{:02}.{:02}]{tag} {} {words}\n",
+                    cs / 6000,
+                    cs / 100 % 60,
+                    cs % 100,
+                    i + 1
+                )
+            })
+            .collect()
+    }
+
+    fn synced_rec(duration: f64, tag: &str, times: &[f64]) -> LrcRecord {
+        synced_rec_with(duration, tag, WORDS, times)
+    }
+
+    fn synced_rec_with(duration: f64, tag: &str, words: &str, times: &[f64]) -> LrcRecord {
+        rec(duration, Some(&lrc_with(tag, words, times)), None, false)
+    }
+
+    /// The tag of the upload served: the first word of its first sung line.
+    fn first_tag(l: &Lyrics) -> &str {
+        let text = &l.lines.iter().find(|l| !l.text.is_empty()).unwrap().text;
+        text.split(' ').next().unwrap()
+    }
+
+    // The timing of "Natural" (Imagine Dragons) on LRCLIB: the exact-album record is a sloppy
+    // upload, 1-2 s late; the other uploads of the same cut agree within a tenth of a second.
+    const LATE: &[f64] = &[10.89, 13.44, 16.13, 18.64, 21.17];
+    const GOOD_A: &[f64] = &[9.81, 12.07, 14.52, 17.75, 20.76];
+    const GOOD_B: &[f64] = &[9.89, 12.06, 14.50, 17.76, 20.80];
+    const GOOD_C: &[f64] = &[9.82, 12.08, 14.58, 17.70, 20.71];
+
+    #[tokio::test]
+    async fn a_late_get_record_loses_to_the_uploads_that_agree() {
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(189.0, "late", LATE))));
+        lrc.searches.lock().unwrap().push_back(Ok(vec![
+            synced_rec(189.0, "a", GOOD_A),
+            synced_rec(185.0, "b", GOOD_B),
+            synced_rec(178.0, "other cut", &[2.91, 4.51, 7.58]), // too short: no vote
+            synced_rec(189.0, "c", GOOD_C),
+        ]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(l.synced);
+        assert!(["a", "b", "c"].contains(&first_tag(&l)), "{l:?}");
+    }
+
+    #[tokio::test]
+    async fn the_get_record_wins_without_enough_uploads_to_vote() {
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(189.0, "late", LATE))));
+        lrc.searches
+            .lock()
+            .unwrap()
+            .push_back(Ok(vec![synced_rec(189.0, "a", GOOD_A)]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_tag(&l), "late");
+    }
+
+    #[tokio::test]
+    async fn copies_of_one_upload_vote_once() {
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(189.0, "late", LATE))));
+        lrc.searches.lock().unwrap().push_back(Ok(vec![
+            synced_rec(189.0, "a", GOOD_A),
+            synced_rec(189.0, "a", GOOD_A),
+            synced_rec(189.0, "a", GOOD_A),
+        ]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_tag(&l), "late");
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_search_keeps_the_get_record() {
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(189.0, "late", LATE))));
+        lrc.searches
+            .lock()
+            .unwrap()
+            .push_back(Err(anyhow::anyhow!("lrclib down")));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_tag(&l), "late");
+    }
+
+    #[tokio::test]
+    async fn a_late_first_search_record_loses_to_the_uploads_that_agree() {
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.searches.lock().unwrap().push_back(Ok(vec![
+            synced_rec(189.0, "late", LATE),
+            synced_rec(189.0, "a", GOOD_A),
+            synced_rec(189.0, "b", GOOD_B),
+        ]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(["a", "b"].contains(&first_tag(&l)), "{l:?}");
+    }
+
+    /// Line times (ms): `n` lines, one every `step` ms from `start`.
+    fn every(start: u64, step: u64, n: u64) -> Vec<u64> {
+        (0..n).map(|i| start + i * step).collect()
+    }
+
+    #[test]
+    fn an_upload_that_stops_early_does_not_win_the_vote() {
+        let full_a = every(10_000, 3_000, 60);
+        let full_b: Vec<u64> = full_a.iter().map(|t| t + 50).collect();
+        let partial = full_a[..15].to_vec();
+        assert_eq!(
+            agreed_index(&[full_a.clone(), full_b.clone(), partial.clone()]),
+            0
+        );
+        // Even when the matched record is the partial one, the full ones don't lose to it.
+        assert_ne!(agreed_index(&[full_a, partial.clone(), full_b]), 1);
+    }
+
+    #[test]
+    fn uploads_that_agree_with_nothing_keep_the_matched_record() {
+        // A line every 2 s against two other songs with lines every 3.7–4.1 s: nearest lines are
+        // about a second apart whatever the timing, which is no agreement. (Two uploads of one
+        // other song would agree with each other: the text check keeps those out.)
+        let found = every(2_000, 2_000, 80);
+        let mut t = 0;
+        let other: Vec<u64> = (0..40)
+            .map(|i| {
+                t += if i % 2 == 0 { 3_700 } else { 4_100 };
+                t
+            })
+            .collect();
+        assert_eq!(agreed_index(&[found, other, every(1_900, 3_900, 40)]), 0);
+    }
+
+    #[test]
+    fn a_matched_record_that_agrees_with_one_upload_stays() {
+        let good_a: Vec<u64> = GOOD_A.iter().map(|s| (s * 1000.0) as u64).collect();
+        let good_b: Vec<u64> = GOOD_B.iter().map(|s| (s * 1000.0) as u64).collect();
+        let late: Vec<u64> = LATE.iter().map(|s| (s * 1000.0) as u64).collect();
+        assert_eq!(agreed_index(&[good_a, late, good_b]), 0);
+    }
+
+    #[tokio::test]
+    async fn a_partial_upload_does_not_replace_the_full_get_record() {
+        let full: Vec<f64> = (0..60).map(|i| 10.0 + 3.0 * f64::from(i)).collect();
+        let shifted: Vec<f64> = full.iter().map(|t| t + 0.05).collect();
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(200.0, "found", &full))));
+        lrc.searches.lock().unwrap().push_back(Ok(vec![
+            synced_rec(200.0, "a", &shifted),
+            synced_rec(200.0, "partial", &full[..15]),
+        ]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(200)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sung_times(&l.lines).len(), 60, "{l:?}");
+    }
+
+    #[test]
+    fn ties_go_to_the_upload_with_the_most_lines() {
+        // An upload missing only its last lines times like the full one on the lines it has.
+        let full = every(10_000, 3_000, 60);
+        let late: Vec<u64> = full.iter().map(|t| t + 1_500).collect();
+        let first_45 = full[..45].to_vec();
+        assert_eq!(
+            agreed_index(&[late.clone(), first_45.clone(), full.clone()]),
+            2
+        );
+        assert_eq!(agreed_index(&[late, full, first_45]), 1);
+    }
+
+    #[tokio::test]
+    async fn an_upload_missing_its_outro_is_not_served() {
+        let full: Vec<f64> = (0..60).map(|i| 10.0 + 3.0 * f64::from(i)).collect();
+        let late: Vec<f64> = full.iter().map(|t| t + 1.5).collect();
+        for full_first in [true, false] {
+            let lrc = Arc::new(FakeLrc::default());
+            lrc.gets
+                .lock()
+                .unwrap()
+                .push_back(Ok(Some(synced_rec(200.0, "late", &late))));
+            let mut found = vec![
+                synced_rec(200.0, "full", &full),
+                synced_rec(200.0, "partial", &full[..45]),
+            ];
+            if !full_first {
+                found.reverse();
+            }
+            lrc.searches.lock().unwrap().push_back(Ok(found));
+            let cat = Arc::new(FakeCatalog::default());
+            let l = service(&lrc, &cat)
+                .lyrics(&query(Some(200)))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(sung_times(&l.lines).len(), 60, "{l:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn other_songs_in_the_search_do_not_replace_the_get_record() {
+        // No song length, so every search result passes the duration check.
+        let found: Vec<f64> = (1..=80).map(|i| 2.0 * f64::from(i)).collect();
+        let other: Vec<f64> = (1..=40).map(|i| 3.9 * f64::from(i)).collect();
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(160.0, "found", &found))));
+        lrc.searches.lock().unwrap().push_back(Ok(vec![
+            synced_rec_with(160.0, "x", "paper birds fly over town", &other),
+            synced_rec_with(158.0, "y", "silver rain in my hands", &other),
+        ]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(None))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_tag(&l), "found");
+    }
+
+    #[tokio::test]
+    async fn translated_uploads_do_not_replace_the_get_record() {
+        // Better timing, other words: the listener would see another language.
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(189.0, "late", LATE))));
+        lrc.searches.lock().unwrap().push_back(Ok(vec![
+            synced_rec_with(189.0, "a", "nous marchons sur la route", GOOD_A),
+            synced_rec_with(189.0, "b", "nous marchons sur la route", GOOD_B),
+        ]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_tag(&l), "late");
     }
 
     #[tokio::test]

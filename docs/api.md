@@ -967,7 +967,7 @@ Response `200`:
 | `plain` | string or `null` | Unsynced text. Set when there are no `lines`; may also accompany them. |
 | `instrumental` | boolean | `true` for an instrumental track: `lines` is empty and `plain` is `null`. Show "Instrumental". |
 
-Source order: synced lyrics from LRCLIB, then plain lyrics from LRCLIB, then plain lyrics from YouTube Music. The server uses the first source that has lyrics. An LRCLIB match must be within 3 s of `durationSecs` (when sent). Otherwise the server searches LRCLIB for a record that is.
+Source order: synced lyrics from LRCLIB, then plain lyrics from LRCLIB, then plain lyrics from YouTube Music. The server uses the first source that has lyrics. An LRCLIB match must be within 3 s of `durationSecs` (when sent). Otherwise the server searches LRCLIB for a record that is. LRCLIB often holds several synced uploads of the same cut, and some are a second or two late. When there are at least three, the server serves the one whose line times agree best with the others.
 
 To highlight a line, find the last line whose `timeMs` is at most the extrapolated position (see [Position](#position)). Show the first line as current only once `positionRunning` is true. The same goes for the words of the current line, in a karaoke highlight.
 
