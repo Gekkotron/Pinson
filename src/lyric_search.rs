@@ -828,14 +828,17 @@ mod tests {
                 LyricLine {
                     time_ms: 1,
                     text: "one".into(),
+                    words: Vec::new(),
                 },
                 LyricLine {
                     time_ms: 2,
                     text: "  ".into(),
+                    words: Vec::new(),
                 },
                 LyricLine {
                     time_ms: 3,
                     text: " two ".into(),
+                    words: Vec::new(),
                 },
             ],
             plain: Some("ignored".into()),

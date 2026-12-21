@@ -962,13 +962,14 @@ Response `200`:
 | `videoId` | string | Echo of the request. |
 | `source` | string | `"lrclib"` or `"youtube"`. |
 | `synced` | boolean | `true` when `lines` holds time-stamped lines. |
-| `lines` | array | `{timeMs, text}`, sorted by `timeMs`. Empty when `synced` is `false`. An empty `text` is a gap between verses; keep it as spacing. |
+| `lines` | array | `{timeMs, text, words?}`, sorted by `timeMs`. Empty when `synced` is `false`. An empty `text` is a gap between verses; keep it as spacing. |
+| `lines[].words` | array | Only when the record has word stamps (`<mm:ss.xx>` in "enhanced LRC"; few LRCLIB records do): `{timeMs, text}` per word or syllable, in order. Each `text` keeps the space after it, so the words joined are the line's `text`. Without it, time the words yourself (the web app shares the time to the next line out by word length). |
 | `plain` | string or `null` | Unsynced text. Set when there are no `lines`; may also accompany them. |
 | `instrumental` | boolean | `true` for an instrumental track: `lines` is empty and `plain` is `null`. Show "Instrumental". |
 
 Source order: synced lyrics from LRCLIB, then plain lyrics from LRCLIB, then plain lyrics from YouTube Music. The server uses the first source that has lyrics. An LRCLIB match must be within 3 s of `durationSecs` (when sent). Otherwise the server searches LRCLIB for a record that is.
 
-To highlight a line, find the last line whose `timeMs` is at most the extrapolated position (see [Position](#position)). Show the first line as current only once `positionRunning` is true.
+To highlight a line, find the last line whose `timeMs` is at most the extrapolated position (see [Position](#position)). Show the first line as current only once `positionRunning` is true. The same goes for the words of the current line, in a karaoke highlight.
 
 The server remembers answers for the last 200 songs, including "no lyrics". Failures are not remembered, so retrying later works.
 
