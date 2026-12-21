@@ -2,10 +2,12 @@
 // "no lyrics" or error states. The synced highlight follows `store.positionMs()` from a rAF loop that
 // only runs while the pane is actually visible, and lights the words of the current line as they are
 // sung (karaoke; see lyric-words.js). A click on a synced line jumps the song to that line.
+// The scrollbar shows only while the user scrolls, not when the pane follows the song by itself.
 
 import * as api from '../api.js';
 import { icon } from '../icons.js';
 import { lineWords, wordAt } from '../lyric-words.js';
+import { scrollReveal } from '../scroll-reveal.js';
 import { store } from '../store.js';
 import { h, reducedMotion, seekTo } from '../ui.js';
 
@@ -81,6 +83,7 @@ export function mountLyrics(pane, root) {
   let needScroll = false;
   let instantScroll = false;
   let wasVisible = false;
+  const reveal = scrollReveal(pane, { restMs: FOLLOW_PAUSE_MS });
 
   const isVisible = () =>
     alive &&
@@ -205,6 +208,7 @@ export function mountLyrics(pane, root) {
       }
       if (needScroll && performance.now() - lastUser > FOLLOW_PAUSE_MS) {
         // Back before the first line (previous restarted the song): reset to the top.
+        reveal.hide(); // our own scroll: no scrollbar
         if (applied >= 0) scrollToCurrent(!instantScroll);
         else scrollToTop(!instantScroll);
         instantScroll = false;
@@ -247,9 +251,15 @@ export function mountLyrics(pane, root) {
   const touched = () => {
     lastUser = performance.now();
     needScroll = applied >= 0;
+    reveal.show();
   };
   const userEvents = ['wheel', 'touchstart', 'touchmove', 'pointerdown', 'keydown'];
   for (const ev of userEvents) pane.addEventListener(ev, touched, { passive: true });
+  // A mouse moving over the lyrics shows the scrollbar too (to grab it), without pausing the follow.
+  const mouseMoved = (e) => {
+    if (e.pointerType === 'mouse') reveal.show();
+  };
+  pane.addEventListener('pointermove', mouseMoved, { passive: true });
   const obs = new MutationObserver(kick);
   obs.observe(root, { attributes: true, attributeFilter: ['data-tab', 'data-mode'] });
   document.addEventListener('visibilitychange', kick);
@@ -266,6 +276,8 @@ export function mountLyrics(pane, root) {
     document.removeEventListener('visibilitychange', kick);
     window.removeEventListener('resize', kick);
     for (const ev of userEvents) pane.removeEventListener(ev, touched);
+    pane.removeEventListener('pointermove', mouseMoved);
+    reveal.stop();
     if (rafId) cancelAnimationFrame(rafId);
     rafId = 0;
   };
