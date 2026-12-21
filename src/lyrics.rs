@@ -25,6 +25,10 @@ const VOTE_MARGIN_MS: u64 = 300;
 /// How alike an upload's words must be to the matched record's (Dice, 0–1) to get a vote: other
 /// songs from the fuzzy search, translations and romanisations stay out, and so do partial uploads.
 const VOTE_MIN_TEXT_SIMILARITY: f64 = 0.6;
+/// Sung lines an upload needs, as a share (percent) of the matched record's, to get a vote. An
+/// upload that drops its last chorus or outro passes the text check and times like the full ones
+/// on the lines it has, but serving it would end the lyrics early.
+const VOTE_MIN_LINE_SHARE_PERCENT: usize = 90;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -388,7 +392,9 @@ fn lower_median(mut v: Vec<u64>) -> u64 {
 
 /// Which of `times` to serve: 0 (the matched record) unless another agrees with at least half of
 /// the others within [`VOTE_AGREE_MS`] and beats the matched record by [`VOTE_MARGIN_MS`]. Each
-/// pair is measured both ways, so an upload that stops early sits far from the full ones.
+/// pair is measured both ways, so an upload that stops before half the song sits far from the
+/// full ones. One that stops later times like them on the lines it has, so ties go to the upload
+/// with the most sung lines.
 fn agreed_index(times: &[Vec<u64>]) -> usize {
     let scores: Vec<u64> = (0..times.len())
         .map(|i| {
@@ -403,7 +409,9 @@ fn agreed_index(times: &[Vec<u64>]) -> usize {
             )
         })
         .collect();
-    let Some(best) = (0..times.len()).min_by_key(|&i| scores[i]) else {
+    let Some(best) =
+        (0..times.len()).min_by_key(|&i| (scores[i], std::cmp::Reverse(times[i].len())))
+    else {
         return 0;
     };
     if best != 0
@@ -448,11 +456,13 @@ fn text_similarity(a: &HashMap<String, usize>, b: &HashMap<String, usize>) -> f6
 /// are the ones that follow the song.
 fn agreed_timing(found: Lyrics, records: &[LrcRecord], song_secs: Option<u32>) -> Lyrics {
     let found_words = word_counts(&found.lines);
+    let found_sung = sung_times(&found.lines).len();
     let mut candidates = vec![found];
     for rec in records.iter().filter(|r| duration_matches(r, song_secs)) {
         if let Some(l) = lyrics_from_record(&candidates[0].video_id, rec)
             && l.synced
             && !candidates.iter().any(|c| c.lines == l.lines) // a copy is the same opinion
+            && sung_times(&l.lines).len() * 100 >= found_sung * VOTE_MIN_LINE_SHARE_PERCENT
             && text_similarity(&found_words, &word_counts(&l.lines)) >= VOTE_MIN_TEXT_SIMILARITY
         {
             candidates.push(l);
@@ -979,6 +989,47 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(sung_times(&l.lines).len(), 60, "{l:?}");
+    }
+
+    #[test]
+    fn ties_go_to_the_upload_with_the_most_lines() {
+        // An upload missing only its last lines times like the full one on the lines it has.
+        let full = every(10_000, 3_000, 60);
+        let late: Vec<u64> = full.iter().map(|t| t + 1_500).collect();
+        let first_45 = full[..45].to_vec();
+        assert_eq!(
+            agreed_index(&[late.clone(), first_45.clone(), full.clone()]),
+            2
+        );
+        assert_eq!(agreed_index(&[late, full, first_45]), 1);
+    }
+
+    #[tokio::test]
+    async fn an_upload_missing_its_outro_is_not_served() {
+        let full: Vec<f64> = (0..60).map(|i| 10.0 + 3.0 * f64::from(i)).collect();
+        let late: Vec<f64> = full.iter().map(|t| t + 1.5).collect();
+        for full_first in [true, false] {
+            let lrc = Arc::new(FakeLrc::default());
+            lrc.gets
+                .lock()
+                .unwrap()
+                .push_back(Ok(Some(synced_rec(200.0, "late", &late))));
+            let mut found = vec![
+                synced_rec(200.0, "full", &full),
+                synced_rec(200.0, "partial", &full[..45]),
+            ];
+            if !full_first {
+                found.reverse();
+            }
+            lrc.searches.lock().unwrap().push_back(Ok(found));
+            let cat = Arc::new(FakeCatalog::default());
+            let l = service(&lrc, &cat)
+                .lyrics(&query(Some(200)))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(sung_times(&l.lines).len(), 60, "{l:?}");
+        }
     }
 
     #[tokio::test]
