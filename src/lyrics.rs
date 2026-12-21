@@ -105,12 +105,12 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
             times.push(ms);
             rest = after;
         }
-        let Some(&first) = times.first() else {
+        if times.is_empty() {
             continue;
-        };
-        let (line_text, words) = match split_words(rest, first) {
-            Some(words) => (words.iter().map(|w| w.text.as_str()).collect(), words),
-            None => (rest.trim().to_owned(), Vec::new()),
+        }
+        let (line_text, base, words) = match split_words(rest, &times) {
+            Some((base, words)) => (words.iter().map(|w| w.text.as_str()).collect(), base, words),
+            None => (rest.trim().to_owned(), 0, Vec::new()),
         };
         lines.extend(times.into_iter().map(|time_ms| {
             LyricLine {
@@ -120,7 +120,7 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
                 words: words
                     .iter()
                     .map(|w| LyricWord {
-                        time_ms: (w.time_ms + time_ms).saturating_sub(first),
+                        time_ms: (w.time_ms + time_ms).saturating_sub(base),
                         text: w.text.clone(),
                     })
                     .collect(),
@@ -131,14 +131,17 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
     lines
 }
 
-/// The timed words of a line's text after its line stamps, when it has `<mm:ss.xx>` word stamps
-/// (`None` otherwise). Text before the first word stamp starts at `line_ms`. Spaces are kept at
-/// the end of each word, runs of them shrink to one, and the line's ends are trimmed, so the words
-/// joined are the line's clean text. A stamp followed by no text (the end of the last word) adds
-/// nothing.
-fn split_words(text: &str, line_ms: u64) -> Option<Vec<LyricWord>> {
-    let mut pieces: Vec<(u64, &str)> = Vec::new();
-    let mut at = line_ms;
+/// The timed words of a line's text after its line stamps `times`, when it has `<mm:ss.xx>` word
+/// stamps (`None` otherwise), with the line stamp they are written for: the last one at or before
+/// the first word stamp (the earliest one if none is), whatever order the stamps are written in.
+/// Text before the first word stamp starts at that line stamp. Spaces are kept at the end of each
+/// word (a space written after a word stamp moves to the word before), runs of them shrink to
+/// one, and the line's ends are trimmed, so the words joined are the line's clean text. A stamp
+/// followed by no text (the end of the last word) adds nothing.
+fn split_words(text: &str, times: &[u64]) -> Option<(u64, Vec<LyricWord>)> {
+    // Each piece of text with its word stamp; `None` for the text before the first one.
+    let mut pieces: Vec<(Option<u64>, &str)> = Vec::new();
+    let mut at = None;
     let mut rest = text;
     let mut stamped = false;
     loop {
@@ -156,7 +159,7 @@ fn split_words(text: &str, line_ms: u64) -> Option<Vec<LyricWord>> {
             Some((i, ms, after)) => {
                 pieces.push((at, &rest[..i]));
                 stamped = true;
-                at = ms;
+                at = Some(ms);
                 rest = after;
             }
             None => {
@@ -168,8 +171,15 @@ fn split_words(text: &str, line_ms: u64) -> Option<Vec<LyricWord>> {
     if !stamped {
         return None;
     }
+    let first_word = pieces.iter().find_map(|&(at, _)| at)?;
+    let base = times
+        .iter()
+        .copied()
+        .filter(|&t| t <= first_word)
+        .max()
+        .or_else(|| times.iter().copied().min())?;
     let mut words: Vec<LyricWord> = Vec::new();
-    for (time_ms, raw) in pieces {
+    for (at, raw) in pieces {
         let mut piece = String::new();
         for (i, part) in raw.split(char::is_whitespace).enumerate() {
             if i > 0 && !piece.ends_with(' ') {
@@ -177,30 +187,26 @@ fn split_words(text: &str, line_ms: u64) -> Option<Vec<LyricWord>> {
             }
             piece.push_str(part);
         }
-        let after_space = words.last().is_none_or(|w| w.text.ends_with(' '));
-        let piece = if after_space {
-            piece.trim_start()
-        } else {
-            &piece
-        };
-        if piece.trim().is_empty() {
-            // Only spaces: they end the word before.
-            if !piece.is_empty()
-                && let Some(w) = words.last_mut()
-            {
-                w.text.push(' ');
-            }
+        // A leading space ends the word before, so each word keeps the space after it.
+        if piece.starts_with(' ')
+            && let Some(w) = words.last_mut()
+            && !w.text.ends_with(' ')
+        {
+            w.text.push(' ');
+        }
+        let piece = piece.trim_start();
+        if piece.is_empty() {
             continue;
         }
         words.push(LyricWord {
-            time_ms,
+            time_ms: at.unwrap_or(base),
             text: piece.to_owned(),
         });
     }
     if let Some(w) = words.last_mut() {
         w.text.truncate(w.text.trim_end().len());
     }
-    Some(words)
+    Some((base, words))
 }
 
 /// The first credited artist: the text before `", "`, `" & "`, `" feat. "` or `" x "`.
@@ -475,6 +481,35 @@ mod tests {
         let l = parse_lrc("[00:01.00][01:01.00]<00:01.00>Hey <00:01.50>you");
         assert_eq!(l[0].words, vec![word(1000, "Hey "), word(1500, "you")]);
         assert_eq!(l[1].words, vec![word(61000, "Hey "), word(61500, "you")]);
+    }
+
+    #[test]
+    fn parse_lrc_word_stamps_of_a_repeat_count_from_the_stamp_they_follow() {
+        // Line stamps out of order: the word stamps belong to the 10 s copy, not the first one written.
+        let l = parse_lrc("[00:30.00][00:10.00]<00:10.00>Hey <00:10.50>you");
+        assert_eq!(l[0].time_ms, 10000);
+        assert_eq!(l[0].words, vec![word(10000, "Hey "), word(10500, "you")]);
+        assert_eq!(l[1].time_ms, 30000);
+        assert_eq!(l[1].words, vec![word(30000, "Hey "), word(30500, "you")]);
+        // Word stamps written for the later copy.
+        let l = parse_lrc("[00:10.00][00:30.00]<00:30.00>Hey <00:30.50>you");
+        assert_eq!(l[0].words, vec![word(10000, "Hey "), word(10500, "you")]);
+        assert_eq!(l[1].words, vec![word(30000, "Hey "), word(30500, "you")]);
+    }
+
+    #[test]
+    fn parse_lrc_word_stamps_before_the_space_keep_it_on_the_word_before() {
+        let l = parse_lrc("[00:12.00]<00:12.00>One<00:12.50> more<00:13.10> time");
+        assert_eq!(l[0].text, "One more time");
+        assert_eq!(
+            l[0].words,
+            vec![
+                word(12000, "One "),
+                word(12500, "more "),
+                word(13100, "time")
+            ]
+        );
+        assert_eq!(joined(&l[0]), l[0].text);
     }
 
     #[test]
