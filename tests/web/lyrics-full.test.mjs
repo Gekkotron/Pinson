@@ -1,6 +1,7 @@
 // Run with: node --test 'tests/web/*.test.mjs'
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { lyricsFullOn, setLyricsFull } from '../../web/js/lyrics-full.js';
 
 /** A Map-backed stand-in for localStorage. */
@@ -48,4 +49,16 @@ test('storage that throws (private mode) reads as off and saving does not throw'
 test('no storage at all reads as off', () => {
   assert.equal(lyricsFullOn(null), false);
   assert.doesNotThrow(() => setLyricsFull(true, null));
+});
+
+// T-780: on the laptop, full screen must enlarge plain lyrics as well as synced lines, otherwise a
+// song with only plain lyrics gets a wider pane but the same small text. The TV keeps its own sizes.
+test('laptop full screen makes both synced and plain lyrics bigger, but not on the TV', () => {
+  const css = readFileSync(new URL('../../web/css/app.css', import.meta.url), 'utf8');
+  const sized = (target) =>
+    css.match(new RegExp(String.raw`\.now\.lyrics-full\[data-tab="lyrics"\]:not\(\.now-tv\) ${target}\s*\{[^}]*font-size:\s*([^;]+);`));
+  assert.ok(sized(String.raw`\.lyric:not\(\.gap\)`), 'synced lines grow in full screen');
+  const plain = sized(String.raw`\.lyrics-plain`);
+  assert.ok(plain, 'plain lyrics grow in full screen');
+  assert.match(plain[1], /^clamp\(18px,/, 'plain lyrics never get smaller than their normal 18px');
 });
