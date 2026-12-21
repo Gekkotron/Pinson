@@ -1,9 +1,11 @@
 // Lyrics pane for Now playing: fetch (and prefetch) per song, then render synced, plain, instrumental,
 // "no lyrics" or error states. The synced highlight follows `store.positionMs()` from a rAF loop that
-// only runs while the pane is actually visible. A click on a synced line jumps the song to that line.
+// only runs while the pane is actually visible, and lights the words of the current line as they are
+// sung (karaoke; see lyric-words.js). A click on a synced line jumps the song to that line.
 
 import * as api from '../api.js';
 import { icon } from '../icons.js';
+import { lineWords, wordAt } from '../lyric-words.js';
 import { store } from '../store.js';
 import { h, reducedMotion, seekTo } from '../ui.js';
 
@@ -70,7 +72,10 @@ export function mountLyrics(pane, root) {
   let shownStatus = '';
   let lineEls = [];
   let lines = [];
+  let words = []; // per line: its words with start times (lyric-words.js), [] for a gap
+  let wordEls = []; // per line: the word spans
   let applied = -1; // line index currently highlighted
+  let sung = -1; // index of the last sung word of the current line
   let rafId = 0;
   let lastUser = -Infinity;
   let needScroll = false;
@@ -94,7 +99,10 @@ export function mountLyrics(pane, root) {
     shownStatus = e ? e.status : '';
     lineEls = [];
     lines = [];
+    words = [];
+    wordEls = [];
     applied = -1;
+    sung = -1;
     needScroll = false;
     pane.scrollTop = 0;
     if (!e) return pane.replaceChildren();
@@ -124,7 +132,9 @@ export function mountLyrics(pane, root) {
     if (d.synced && d.lines && d.lines.length) {
       lines = d.lines;
       const box = h('div', { class: 'lyrics-synced', onclick: lineClicked });
-      lineEls = lines.map((l) => h('p', { class: l.text.trim() ? 'lyric future' : 'lyric gap', 'aria-hidden': l.text.trim() ? null : 'true' }, l.text.trim() ? l.text : ''));
+      words = lines.map((l, i) => (l.text.trim() ? lineWords(l, lines[i + 1] && lines[i + 1].timeMs) : []));
+      wordEls = words.map((ws) => ws.map((w) => h('span', { class: 'w', text: w.text })));
+      lineEls = lines.map((l, i) => h('p', { class: l.text.trim() ? 'lyric future' : 'lyric gap', 'aria-hidden': l.text.trim() ? null : 'true' }, ...wordEls[i]));
       box.append(...lineEls, h('div', { class: 'lyrics-tail', 'aria-hidden': 'true' }));
       pane.replaceChildren(box);
       instantScroll = true;
@@ -155,7 +165,15 @@ export function mountLyrics(pane, root) {
 
   const scrollToTop = (smooth) => pane.scrollTo({ top: 0, behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' });
 
+  // Lights the words of the current line up to `last` (-1: none).
+  const setSung = (last) => {
+    const els = wordEls[applied] || [];
+    for (let j = 0; j < els.length; j++) els[j].classList.toggle('sung', j <= last);
+    sung = last;
+  };
+
   const setCurrent = (idx) => {
+    setSung(-1); // the line that stops being current loses its lit words
     for (let i = 0; i < lineEls.length; i++) {
       const cls = i === idx ? 'current' : i < idx ? 'past' : 'future';
       if (lineEls[i].classList.contains('gap')) continue;
@@ -173,8 +191,11 @@ export function mountLyrics(pane, root) {
       // At the start of a song (opening, speaker latency) the position is not running yet: no current
       // line. A paused song has a real, frozen position, so it shows (and keeps) its line.
       if (s.positionRunning || s.status === 'paused') {
-        const idx = currentIndex(lines, store.positionMs());
+        const pos = store.positionMs();
+        const idx = currentIndex(lines, pos);
         if (idx !== applied) setCurrent(idx);
+        const last = applied >= 0 ? wordAt(words[applied], pos) : -1;
+        if (last !== sung) setSung(last);
       } else {
         // Not running yet, but the position went back before the shown line: the same song restarted
         // (previous) or was queued again. Drop the stale highlight and return to the top. (Position is

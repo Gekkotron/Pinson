@@ -21,6 +21,18 @@ const DURATION_TOLERANCE_SECS: f64 = 3.0;
 pub struct LyricLine {
     pub time_ms: u64,
     pub text: String,
+    /// The line's words with their own start times, when the LRC has word stamps
+    /// (`<mm:ss.xx>word`, "enhanced LRC"). Joined, their texts give `text`. Empty otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<LyricWord>,
+}
+
+/// One timed piece of a line: a word with its trailing space, or a syllable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricWord {
+    pub time_ms: u64,
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -53,8 +65,13 @@ pub struct LyricsQuery {
 
 /// One `[mm:ss.xx]` stamp at the start of `s`: (milliseconds, rest).
 fn take_stamp(s: &str) -> Option<(u64, &str)> {
-    let s = s.strip_prefix('[')?;
-    let (stamp, rest) = s.split_once(']')?;
+    take_stamp_in(s, '[', ']')
+}
+
+/// One `open mm:ss.xx close` stamp at the start of `s`: (milliseconds, rest).
+fn take_stamp_in(s: &str, open: char, close: char) -> Option<(u64, &str)> {
+    let s = s.strip_prefix(open)?;
+    let (stamp, rest) = s.split_once(close)?;
     let (min, secs) = stamp.split_once(':')?;
     let (secs, frac) = match secs.split_once('.') {
         Some((s, f)) => (s, f),
@@ -88,14 +105,102 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
             times.push(ms);
             rest = after;
         }
-        let line_text = rest.trim();
-        lines.extend(times.into_iter().map(|time_ms| LyricLine {
-            time_ms,
-            text: line_text.to_owned(),
+        let Some(&first) = times.first() else {
+            continue;
+        };
+        let (line_text, words) = match split_words(rest, first) {
+            Some(words) => (words.iter().map(|w| w.text.as_str()).collect(), words),
+            None => (rest.trim().to_owned(), Vec::new()),
+        };
+        lines.extend(times.into_iter().map(|time_ms| {
+            LyricLine {
+                time_ms,
+                text: line_text.clone(),
+                // A repeated line ([a][b]…) sings its words at the same offsets from each stamp.
+                words: words
+                    .iter()
+                    .map(|w| LyricWord {
+                        time_ms: (w.time_ms + time_ms).saturating_sub(first),
+                        text: w.text.clone(),
+                    })
+                    .collect(),
+            }
         }));
     }
     lines.sort_by_key(|l| l.time_ms);
     lines
+}
+
+/// The timed words of a line's text after its line stamps, when it has `<mm:ss.xx>` word stamps
+/// (`None` otherwise). Text before the first word stamp starts at `line_ms`. Spaces are kept at
+/// the end of each word, runs of them shrink to one, and the line's ends are trimmed, so the words
+/// joined are the line's clean text. A stamp followed by no text (the end of the last word) adds
+/// nothing.
+fn split_words(text: &str, line_ms: u64) -> Option<Vec<LyricWord>> {
+    let mut pieces: Vec<(u64, &str)> = Vec::new();
+    let mut at = line_ms;
+    let mut rest = text;
+    let mut stamped = false;
+    loop {
+        // The text up to the next `<` that opens a valid stamp.
+        let mut cut = None;
+        let mut from = 0;
+        while let Some(i) = rest[from..].find('<').map(|i| i + from) {
+            if let Some((ms, after)) = take_stamp_in(&rest[i..], '<', '>') {
+                cut = Some((i, ms, after));
+                break;
+            }
+            from = i + 1;
+        }
+        match cut {
+            Some((i, ms, after)) => {
+                pieces.push((at, &rest[..i]));
+                stamped = true;
+                at = ms;
+                rest = after;
+            }
+            None => {
+                pieces.push((at, rest));
+                break;
+            }
+        }
+    }
+    if !stamped {
+        return None;
+    }
+    let mut words: Vec<LyricWord> = Vec::new();
+    for (time_ms, raw) in pieces {
+        let mut piece = String::new();
+        for (i, part) in raw.split(char::is_whitespace).enumerate() {
+            if i > 0 && !piece.ends_with(' ') {
+                piece.push(' ');
+            }
+            piece.push_str(part);
+        }
+        let after_space = words.last().is_none_or(|w| w.text.ends_with(' '));
+        let piece = if after_space {
+            piece.trim_start()
+        } else {
+            &piece
+        };
+        if piece.trim().is_empty() {
+            // Only spaces: they end the word before.
+            if !piece.is_empty()
+                && let Some(w) = words.last_mut()
+            {
+                w.text.push(' ');
+            }
+            continue;
+        }
+        words.push(LyricWord {
+            time_ms,
+            text: piece.to_owned(),
+        });
+    }
+    if let Some(w) = words.last_mut() {
+        w.text.truncate(w.text.trim_end().len());
+    }
+    Some(words)
 }
 
 /// The first credited artist: the text before `", "`, `" & "`, `" feat. "` or `" x "`.
@@ -315,7 +420,82 @@ mod tests {
         LyricLine {
             time_ms,
             text: text.into(),
+            words: Vec::new(),
         }
+    }
+
+    fn word(time_ms: u64, text: &str) -> LyricWord {
+        LyricWord {
+            time_ms,
+            text: text.into(),
+        }
+    }
+
+    fn joined(l: &LyricLine) -> String {
+        l.words.iter().map(|w| w.text.as_str()).collect()
+    }
+
+    #[test]
+    fn parse_lrc_reads_word_stamps_and_cleans_the_text() {
+        let l = parse_lrc("[00:12.00]<00:12.00>One <00:12.50>more <00:13.10>time<00:14.00>");
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].time_ms, 12000);
+        assert_eq!(l[0].text, "One more time");
+        assert_eq!(
+            l[0].words,
+            vec![
+                word(12000, "One "),
+                word(12500, "more "),
+                word(13100, "time")
+            ]
+        );
+        assert_eq!(joined(&l[0]), l[0].text);
+    }
+
+    #[test]
+    fn parse_lrc_word_stamps_keep_syllables_and_leading_text() {
+        // Text before the first word stamp starts with the line; a syllable split has no space.
+        let l = parse_lrc("[00:01.00]Oh <00:01.40>beau<00:01.70>ti<00:01.90>ful   <00:02.50> day ");
+        assert_eq!(l[0].text, "Oh beautiful day");
+        assert_eq!(
+            l[0].words,
+            vec![
+                word(1000, "Oh "),
+                word(1400, "beau"),
+                word(1700, "ti"),
+                word(1900, "ful "),
+                word(2500, "day"),
+            ]
+        );
+        assert_eq!(joined(&l[0]), l[0].text);
+    }
+
+    #[test]
+    fn parse_lrc_word_stamps_follow_each_repeat_of_a_line() {
+        let l = parse_lrc("[00:01.00][01:01.00]<00:01.00>Hey <00:01.50>you");
+        assert_eq!(l[0].words, vec![word(1000, "Hey "), word(1500, "you")]);
+        assert_eq!(l[1].words, vec![word(61000, "Hey "), word(61500, "you")]);
+    }
+
+    #[test]
+    fn parse_lrc_without_word_stamps_has_no_words_and_keeps_angle_text() {
+        let l = parse_lrc("[00:01.00]a <b> c\n[00:02.00]<00:02.00>");
+        assert_eq!(l[0].text, "a <b> c");
+        assert!(l[0].words.is_empty());
+        // Only stamps, no words: an empty line (a gap), like "[00:02.00]".
+        assert_eq!(l[1], line(2000, ""));
+    }
+
+    #[test]
+    fn a_line_without_words_serializes_without_the_field() {
+        let json = serde_json::to_value(line(5, "x")).unwrap();
+        assert_eq!(json, serde_json::json!({"timeMs": 5, "text": "x"}));
+        let with = parse_lrc("[00:00.10]<00:00.10>x");
+        let json = serde_json::to_value(&with[0]).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"timeMs": 100, "text": "x", "words": [{"timeMs": 100, "text": "x"}]})
+        );
     }
 
     #[test]
