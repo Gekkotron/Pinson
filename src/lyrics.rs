@@ -540,9 +540,24 @@ impl LyricsService {
     }
 
     async fn resolve(&self, q: &LyricsQuery) -> anyhow::Result<Option<Lyrics>> {
-        // The search checks a synced match's timing, or stands in when there is no match: ask
-        // both at once so a slow LRCLIB costs one wait, not two.
-        let (got, searched) = tokio::join!(self.lrclib.get(q), self.lrclib.search(q));
+        // The search checks a synced match's timing, or stands in when there is no match: run
+        // it alongside the get so a slow LRCLIB costs one wait, not two. The get is answered
+        // first; when it settles the song on its own (an error, plain or instrumental lyrics),
+        // the search is dropped, which cancels it, instead of being waited for.
+        let search = self.lrclib.search(q);
+        tokio::pin!(search);
+        let mut searched = None;
+        let got = {
+            let get = self.lrclib.get(q);
+            tokio::pin!(get);
+            tokio::select! {
+                got = &mut get => got,
+                done = &mut search => {
+                    searched = Some(done);
+                    get.await
+                }
+            }
+        };
         if let Some(rec) = got?
             && duration_matches(&rec, q.duration_secs)
             && let Some(found) = lyrics_from_record(&q.video_id, &rec)
@@ -550,6 +565,10 @@ impl LyricsService {
             if !found.synced {
                 return Ok(Some(found));
             }
+            let searched = match searched {
+                Some(done) => done,
+                None => search.await,
+            };
             // Check its timing against the other uploads; without them it stands.
             let others = searched.unwrap_or_else(|e| {
                 tracing::warn!(video = %q.video_id, "lyrics timing check skipped: {e:#}");
@@ -558,7 +577,10 @@ impl LyricsService {
             return Ok(Some(agreed_timing(found, &others, q.duration_secs)));
         }
         // Not found, or a different cut of the song: look through the search.
-        let records = searched?;
+        let records = match searched {
+            Some(done) => done,
+            None => search.await,
+        }?;
         let first = records
             .iter()
             .filter(|r| duration_matches(r, q.duration_secs))
@@ -781,6 +803,8 @@ mod tests {
         search_calls: AtomicUsize,
         /// When set, `get` and `search` each wait here until the other has started.
         meet: Option<tokio::sync::Barrier>,
+        /// When set, `search` never answers, like a stalled LRCLIB.
+        stall_search: bool,
     }
 
     #[async_trait]
@@ -796,6 +820,9 @@ mod tests {
             self.search_calls.fetch_add(1, Ordering::SeqCst);
             if let Some(meet) = &self.meet {
                 meet.wait().await;
+            }
+            if self.stall_search {
+                std::future::pending::<()>().await;
             }
             self.searches
                 .lock()
@@ -1043,6 +1070,62 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(["a", "b"].contains(&first_tag(&l)), "{l:?}");
+    }
+
+    /// `resolve` for a `get` answer while the search never answers; `None` when it waited for
+    /// the search. Paused time jumps to the timeout as soon as nothing else can run.
+    async fn resolve_with_stalled_search(
+        got: anyhow::Result<Option<LrcRecord>>,
+    ) -> Option<anyhow::Result<Option<Lyrics>>> {
+        let lrc = Arc::new(FakeLrc {
+            stall_search: true,
+            ..FakeLrc::default()
+        });
+        lrc.gets.lock().unwrap().push_back(got);
+        let cat = Arc::new(FakeCatalog::default());
+        let svc = service(&lrc, &cat);
+        tokio::time::timeout(Duration::from_secs(60), svc.lyrics(&query(Some(200))))
+            .await
+            .ok()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_plain_get_record_does_not_wait_for_the_search() {
+        let got = Ok(Some(rec(200.0, None, Some("Hi\nThere"), false)));
+        let l = resolve_with_stalled_search(got)
+            .await
+            .expect("waited for the search")
+            .unwrap()
+            .unwrap();
+        assert!(!l.synced);
+        assert_eq!(l.plain.as_deref(), Some("Hi\nThere"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_instrumental_get_record_does_not_wait_for_the_search() {
+        let got = Ok(Some(rec(200.0, None, None, true)));
+        let l = resolve_with_stalled_search(got)
+            .await
+            .expect("waited for the search")
+            .unwrap()
+            .unwrap();
+        assert!(l.instrumental);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_get_does_not_wait_for_the_search() {
+        let got = Err(anyhow::anyhow!("LRCLIB is down"));
+        let err = resolve_with_stalled_search(got)
+            .await
+            .expect("waited for the search")
+            .unwrap_err();
+        assert!(err.to_string().contains("LRCLIB is down"), "{err:#}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_synced_get_record_still_waits_for_the_timing_check() {
+        let got = Ok(Some(synced_rec(200.0, "late", LATE)));
+        assert!(resolve_with_stalled_search(got).await.is_none());
     }
 
     #[tokio::test]
