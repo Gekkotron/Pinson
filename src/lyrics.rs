@@ -131,9 +131,13 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
     lines
 }
 
+/// How long before its line stamp a line's first word stamp may be and still belong to it.
+const EARLY_WORD_MS: u64 = 1000;
+
 /// The timed words of a line's text after its line stamps `times`, when it has `<mm:ss.xx>` word
 /// stamps (`None` otherwise), with the line stamp they are written for: the last one at or before
-/// the first word stamp (the earliest one if none is), whatever order the stamps are written in.
+/// the first word stamp, or up to [`EARLY_WORD_MS`] after it (the earliest one if none is),
+/// whatever order the stamps are written in.
 /// Text before the first word stamp starts at that line stamp. Spaces are kept at the end of each
 /// word (a space written after a word stamp moves to the word before), runs of them shrink to
 /// one, and the line's ends are trimmed, so the words joined are the line's clean text. A stamp
@@ -175,7 +179,7 @@ fn split_words(text: &str, times: &[u64]) -> Option<(u64, Vec<LyricWord>)> {
     let base = times
         .iter()
         .copied()
-        .filter(|&t| t <= first_word)
+        .filter(|&t| t <= first_word + EARLY_WORD_MS)
         .max()
         .or_else(|| times.iter().copied().min())?;
     let mut words: Vec<LyricWord> = Vec::new();
@@ -495,6 +499,20 @@ mod tests {
         let l = parse_lrc("[00:10.00][00:30.00]<00:30.00>Hey <00:30.50>you");
         assert_eq!(l[0].words, vec![word(10000, "Hey "), word(10500, "you")]);
         assert_eq!(l[1].words, vec![word(30000, "Hey "), word(30500, "you")]);
+    }
+
+    #[test]
+    fn parse_lrc_word_stamps_a_little_early_still_belong_to_their_line_stamp() {
+        // The first word is stamped 50 ms before the 30 s copy it is written for.
+        let l = parse_lrc("[00:30.00][00:10.00]<00:29.95>Hey <00:30.40>you");
+        assert_eq!(l[0].time_ms, 10000);
+        assert_eq!(l[0].words, vec![word(9950, "Hey "), word(10400, "you")]);
+        assert_eq!(l[1].time_ms, 30000);
+        assert_eq!(l[1].words, vec![word(29950, "Hey "), word(30400, "you")]);
+        // A line stamp more than a second after the first word is another copy's.
+        let l = parse_lrc("[00:10.00][00:12.00]<00:10.50>Hey <00:11.00>you");
+        assert_eq!(l[0].words, vec![word(10500, "Hey "), word(11000, "you")]);
+        assert_eq!(l[1].words, vec![word(12500, "Hey "), word(13000, "you")]);
     }
 
     #[test]
