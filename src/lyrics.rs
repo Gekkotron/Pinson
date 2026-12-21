@@ -15,6 +15,9 @@ use crate::catalog::Catalog;
 const CACHE_ENTRIES: usize = 200;
 /// How far an LRCLIB record's length may differ from the song's.
 const DURATION_TOLERANCE_SECS: f64 = 3.0;
+/// Synced uploads of one cut needed before their line times are put to a vote: with fewer, one
+/// sloppy upload can't be told from a good one.
+const VOTE_MIN_RECORDS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -338,6 +341,72 @@ fn duration_matches(rec: &LrcRecord, song_secs: Option<u32>) -> bool {
     }
 }
 
+/// The start times of the lines that have words (blank lines are spacing, which uploads differ on).
+fn sung_times(lines: &[LyricLine]) -> Vec<u64> {
+    lines
+        .iter()
+        .filter(|l| !l.text.trim().is_empty())
+        .map(|l| l.time_ms)
+        .collect()
+}
+
+fn median(mut v: Vec<u64>) -> u64 {
+    v.sort_unstable();
+    v.get(v.len() / 2).copied().unwrap_or(u64::MAX)
+}
+
+/// How far `a`'s lines sit from `b`'s: the median, over `a`'s lines, of the distance to the
+/// nearest line of `b` (sorted). Nearest-line matching copes with uploads that split lines
+/// differently.
+fn timing_distance(a: &[u64], b: &[u64]) -> u64 {
+    median(
+        a.iter()
+            .filter_map(|&t| {
+                let i = b.partition_point(|&x| x < t);
+                let after = b.get(i).map(|&x| x - t);
+                let before = i.checked_sub(1).map(|j| t - b[j]);
+                after.into_iter().chain(before).min()
+            })
+            .collect(),
+    )
+}
+
+/// The index of the times that agree best with the others: the lowest median distance to them.
+/// Ties keep the earliest.
+fn most_agreed(times: &[Vec<u64>]) -> usize {
+    (0..times.len())
+        .min_by_key(|&i| {
+            let others = (0..times.len()).filter(|&j| j != i);
+            median(
+                others
+                    .map(|j| timing_distance(&times[i], &times[j]))
+                    .collect(),
+            )
+        })
+        .unwrap_or(0)
+}
+
+/// `found` (synced), or the synced upload of the same cut in `records` whose line times agree
+/// best with the other uploads. LRCLIB's best text match can be a sloppy upload whose lines are
+/// a second or two late; the uploads that agree with each other are the ones that follow the song.
+fn agreed_timing(found: Lyrics, records: &[LrcRecord], song_secs: Option<u32>) -> Lyrics {
+    let mut candidates = vec![found];
+    for rec in records.iter().filter(|r| duration_matches(r, song_secs)) {
+        if let Some(l) = lyrics_from_record(&candidates[0].video_id, rec)
+            && l.synced
+            && !candidates.iter().any(|c| c.lines == l.lines)
+        // a copy is the same opinion
+        {
+            candidates.push(l);
+        }
+    }
+    if candidates.len() < VOTE_MIN_RECORDS {
+        return candidates.swap_remove(0);
+    }
+    let times: Vec<Vec<u64>> = candidates.iter().map(|c| sung_times(&c.lines)).collect();
+    candidates.swap_remove(most_agreed(&times))
+}
+
 impl LyricsService {
     pub fn new(lrclib: Arc<dyn LrcLibApi>, catalog: Arc<dyn Catalog>) -> Self {
         Self {
@@ -383,15 +452,27 @@ impl LyricsService {
             && duration_matches(&rec, q.duration_secs)
             && let Some(found) = lyrics_from_record(&q.video_id, &rec)
         {
-            return Ok(Some(found));
-        }
-        // Not found, or a different cut of the song: look through the search.
-        for rec in self.lrclib.search(q).await? {
-            if duration_matches(&rec, q.duration_secs)
-                && let Some(found) = lyrics_from_record(&q.video_id, &rec)
-            {
+            if !found.synced {
                 return Ok(Some(found));
             }
+            // Check its timing against the other uploads; without them it stands.
+            let others = self.lrclib.search(q).await.unwrap_or_else(|e| {
+                tracing::warn!(video = %q.video_id, "lyrics timing check skipped: {e:#}");
+                Vec::new()
+            });
+            return Ok(Some(agreed_timing(found, &others, q.duration_secs)));
+        }
+        // Not found, or a different cut of the song: look through the search.
+        let records = self.lrclib.search(q).await?;
+        let first = records
+            .iter()
+            .filter(|r| duration_matches(r, q.duration_secs))
+            .find_map(|r| lyrics_from_record(&q.video_id, r));
+        if let Some(found) = first {
+            if !found.synced {
+                return Ok(Some(found));
+            }
+            return Ok(Some(agreed_timing(found, &records, q.duration_secs)));
         }
         Ok(self
             .catalog
@@ -631,7 +712,147 @@ mod tests {
         assert_eq!(l.source, LyricsSource::Lrclib);
         assert!(l.synced);
         assert_eq!(l.lines, vec![line(1000, "Hi"), line(2000, "There")]);
-        assert_eq!(lrc.search_calls.load(Ordering::SeqCst), 0);
+        // The search is read too, to check the record's timing against the other uploads.
+        assert_eq!(lrc.search_calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// An LRC whose lines `text 1`, `text 2`... start at `times` (seconds).
+    fn lrc_at(text: &str, times: &[f64]) -> String {
+        times
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let cs = (t * 100.0).round() as u64;
+                format!(
+                    "[{:02}:{:02}.{:02}]{text} {}\n",
+                    cs / 6000,
+                    cs / 100 % 60,
+                    cs % 100,
+                    i + 1
+                )
+            })
+            .collect()
+    }
+
+    fn synced_rec(duration: f64, text: &str, times: &[f64]) -> LrcRecord {
+        rec(duration, Some(&lrc_at(text, times)), None, false)
+    }
+
+    fn first_text(l: &Lyrics) -> &str {
+        l.lines
+            .iter()
+            .find(|l| !l.text.is_empty())
+            .unwrap()
+            .text
+            .as_str()
+    }
+
+    // The timing of "Natural" (Imagine Dragons) on LRCLIB: the exact-album record is a sloppy
+    // upload, 1-2 s late; the other uploads of the same cut agree within a tenth of a second.
+    const LATE: &[f64] = &[10.89, 13.44, 16.13, 18.64, 21.17];
+    const GOOD_A: &[f64] = &[9.81, 12.07, 14.52, 17.75, 20.76];
+    const GOOD_B: &[f64] = &[9.89, 12.06, 14.50, 17.76, 20.80];
+    const GOOD_C: &[f64] = &[9.82, 12.08, 14.58, 17.70, 20.71];
+
+    #[tokio::test]
+    async fn a_late_get_record_loses_to_the_uploads_that_agree() {
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(189.0, "late", LATE))));
+        lrc.searches.lock().unwrap().push_back(Ok(vec![
+            synced_rec(189.0, "a", GOOD_A),
+            synced_rec(185.0, "b", GOOD_B),
+            synced_rec(178.0, "other cut", &[2.91, 4.51, 7.58]), // too short: no vote
+            synced_rec(189.0, "c", GOOD_C),
+        ]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(l.synced);
+        assert!(["a 1", "b 1", "c 1"].contains(&first_text(&l)), "{l:?}");
+    }
+
+    #[tokio::test]
+    async fn the_get_record_wins_without_enough_uploads_to_vote() {
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(189.0, "late", LATE))));
+        lrc.searches
+            .lock()
+            .unwrap()
+            .push_back(Ok(vec![synced_rec(189.0, "a", GOOD_A)]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_text(&l), "late 1");
+    }
+
+    #[tokio::test]
+    async fn copies_of_one_upload_vote_once() {
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(189.0, "late", LATE))));
+        lrc.searches.lock().unwrap().push_back(Ok(vec![
+            synced_rec(189.0, "a", GOOD_A),
+            synced_rec(189.0, "a", GOOD_A),
+            synced_rec(189.0, "a", GOOD_A),
+        ]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_text(&l), "late 1");
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_search_keeps_the_get_record() {
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.gets
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(synced_rec(189.0, "late", LATE))));
+        lrc.searches
+            .lock()
+            .unwrap()
+            .push_back(Err(anyhow::anyhow!("lrclib down")));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_text(&l), "late 1");
+    }
+
+    #[tokio::test]
+    async fn a_late_first_search_record_loses_to_the_uploads_that_agree() {
+        let lrc = Arc::new(FakeLrc::default());
+        lrc.searches.lock().unwrap().push_back(Ok(vec![
+            synced_rec(189.0, "late", LATE),
+            synced_rec(189.0, "a", GOOD_A),
+            synced_rec(189.0, "b", GOOD_B),
+        ]));
+        let cat = Arc::new(FakeCatalog::default());
+        let l = service(&lrc, &cat)
+            .lyrics(&query(Some(190)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(["a 1", "b 1"].contains(&first_text(&l)), "{l:?}");
     }
 
     #[tokio::test]
