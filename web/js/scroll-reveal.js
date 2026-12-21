@@ -11,7 +11,10 @@ const realClock = {
 
 /**
  * `show()` on user input: the class stays until `restMs` after the last input. `hide()` removes it at
- * once (call it right before the pane scrolls itself). `stop()` on unmount.
+ * once (call it right before the pane scrolls itself). `scrolled()` on every scroll event: it restarts
+ * the rest only while the class is there, so dragging the scrollbar thumb (which sends scrolls but no
+ * input events) keeps the bar shown, while the pane's own scrolls (after `hide()`) never show it. It
+ * returns true for such a user scroll, so the caller can treat it as input too. `stop()` on unmount.
  */
 export function scrollReveal(el, { restMs, clock = realClock }) {
   let timer = 0;
@@ -28,5 +31,10 @@ export function scrollReveal(el, { restMs, clock = realClock }) {
     el.classList.add(REVEAL_CLASS);
     timer = clock.setTimeout(hide, restMs);
   };
-  return { show, hide, stop: hide };
+  const scrolled = () => {
+    if (!el.classList.contains(REVEAL_CLASS)) return false;
+    show();
+    return true;
+  };
+  return { show, hide, scrolled, stop: hide };
 }
