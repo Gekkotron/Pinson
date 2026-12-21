@@ -122,3 +122,62 @@ test('a scroll never reveals a hidden scrollbar: the view scrolling itself stays
   assert.equal(el.classList.contains(REVEAL_CLASS), false);
   assert.equal(clock.pending(), 0);
 });
+
+test('a mouse moving over the pane during the view’s own scroll does not make that scroll the user’s', () => {
+  const el = fakeEl();
+  const clock = fakeClock();
+  const r = scrollReveal(el, { restMs: 4000, clock });
+  r.selfScrolling(); // the view is about to smooth-scroll to the new line
+  assert.equal(el.classList.contains(REVEAL_CLASS), false);
+  r.hover(); // the mouse moves over the lyrics: the bar shows, to be grabbed
+  assert.equal(el.classList.contains(REVEAL_CLASS), true);
+  for (let t = 0; t < 5; t++) {
+    clock.advance(16);
+    assert.equal(r.scrolled(), false, 'the rest of the smooth scroll is still the view’s: no follow pause');
+  }
+  r.scrollEnded();
+  assert.equal(r.scrolled(), true, 'after scrollend, a scroll while shown is the user’s again (thumb drag)');
+});
+
+test('the self-scroll window ends after a quiet spell when no scrollend comes (Safari, no-op scroll)', () => {
+  const el = fakeEl();
+  const clock = fakeClock();
+  const r = scrollReveal(el, { restMs: 4000, clock });
+  r.selfScrolling();
+  r.hover();
+  clock.advance(100);
+  assert.equal(r.scrolled(), false);
+  clock.advance(150); // scroll events keep the window open: 150 ms since the last one
+  assert.equal(r.scrolled(), false);
+  clock.advance(200); // no scroll for 200 ms: the view's scroll is over
+  assert.equal(r.scrolled(), true);
+});
+
+test('user input ends the self-scroll window at once: a wheel or a grab takes over the scroll', () => {
+  const el = fakeEl();
+  const clock = fakeClock();
+  const r = scrollReveal(el, { restMs: 4000, clock });
+  r.selfScrolling();
+  r.show();
+  assert.equal(r.scrolled(), true);
+});
+
+test('hover() shows the bar like input, and the rest counts from it', () => {
+  const el = fakeEl();
+  const clock = fakeClock();
+  const r = scrollReveal(el, { restMs: 4000, clock });
+  r.hover();
+  assert.equal(el.classList.contains(REVEAL_CLASS), true);
+  clock.advance(4000);
+  assert.equal(el.classList.contains(REVEAL_CLASS), false);
+});
+
+test('stop() also clears the self-scroll timer', () => {
+  const el = fakeEl();
+  const clock = fakeClock();
+  const r = scrollReveal(el, { restMs: 4000, clock });
+  r.hover();
+  r.selfScrolling();
+  r.stop();
+  assert.equal(clock.pending(), 0);
+});
