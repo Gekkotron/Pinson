@@ -260,8 +260,15 @@ export function mountLyrics(pane, root) {
     if (e.pointerType === 'mouse') reveal.show();
   };
   pane.addEventListener('pointermove', mouseMoved, { passive: true });
-  // Dragging the thumb sends only scrolls: they keep a shown scrollbar shown (see scroll-reveal.js).
-  pane.addEventListener('scroll', reveal.scrolled, { passive: true });
+  // Dragging the thumb sends only scrolls: they keep a shown scrollbar shown (see scroll-reveal.js),
+  // and pause the follow like any input, so it does not hide the bar and pull the pane back mid-drag.
+  // Only a scroll while the bar is shown counts: the view calls hide() before scrolling itself.
+  const scrolled = () => {
+    if (!reveal.scrolled()) return;
+    lastUser = performance.now();
+    needScroll = applied >= 0;
+  };
+  pane.addEventListener('scroll', scrolled, { passive: true });
   const obs = new MutationObserver(kick);
   obs.observe(root, { attributes: true, attributeFilter: ['data-tab', 'data-mode'] });
   document.addEventListener('visibilitychange', kick);
@@ -279,7 +286,7 @@ export function mountLyrics(pane, root) {
     window.removeEventListener('resize', kick);
     for (const ev of userEvents) pane.removeEventListener(ev, touched);
     pane.removeEventListener('pointermove', mouseMoved);
-    pane.removeEventListener('scroll', reveal.scrolled);
+    pane.removeEventListener('scroll', scrolled);
     reveal.stop();
     if (rafId) cancelAnimationFrame(rafId);
     rafId = 0;

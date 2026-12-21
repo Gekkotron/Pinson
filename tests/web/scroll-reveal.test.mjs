@@ -101,7 +101,7 @@ test('a scroll keeps a shown scrollbar shown: dragging the thumb past the rest d
   r.show(); // the mouse over the pane, then it grabs the thumb: no more input events, only scrolls
   for (let t = 0; t < 10; t++) {
     clock.advance(1000);
-    r.scrolled();
+    assert.equal(r.scrolled(), true, 'a scroll while shown is the user: the view pauses its follow');
   }
   assert.equal(el.classList.contains(REVEAL_CLASS), true);
   assert.equal(clock.pending(), 1, 'one timer at a time');
@@ -117,7 +117,7 @@ test('a scroll never reveals a hidden scrollbar: the view scrolling itself stays
   assert.equal(el.classList.contains(REVEAL_CLASS), false);
   r.show();
   r.hide(); // the view is about to scroll itself; its smooth scroll then sends scroll events
-  r.scrolled();
+  assert.equal(r.scrolled(), false, 'not the user: the follow is not paused');
   r.scrolled();
   assert.equal(el.classList.contains(REVEAL_CLASS), false);
   assert.equal(clock.pending(), 0);
