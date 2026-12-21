@@ -103,7 +103,13 @@ fn take_stamp_in(s: &str, open: char, close: char) -> Option<(u64, &str)> {
         .collect::<String>()
         .parse()
         .ok()?;
-    let total = min.parse::<u64>().ok()? * 60_000 + secs.parse::<u64>().ok()? * 1000 + millis;
+    // Checked, so a stamp too big for the milliseconds to fit is no stamp rather than a panic.
+    let total = min
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(60_000)?
+        .checked_add(secs.parse::<u64>().ok()?.checked_mul(1000)?)?
+        .checked_add(millis)?;
     Some((total, rest))
 }
 
@@ -134,7 +140,7 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
                 words: words
                     .iter()
                     .map(|w| LyricWord {
-                        time_ms: (w.time_ms + time_ms).saturating_sub(base),
+                        time_ms: w.time_ms.saturating_add(time_ms).saturating_sub(base),
                         text: w.text.clone(),
                     })
                     .collect(),
@@ -152,7 +158,8 @@ const EARLY_WORD_MS: u64 = 1000;
 /// stamps (`None` otherwise), with the line stamp they are written for: the last one at or before
 /// the first word stamp, or up to [`EARLY_WORD_MS`] after it (the earliest one if none is),
 /// whatever order the stamps are written in.
-/// Text before the first word stamp starts at that line stamp. Spaces are kept at the end of each
+/// Text before the first word stamp starts at that line stamp, or at the first word stamp when it
+/// is earlier, so it never lights after the word that follows it. Spaces are kept at the end of each
 /// word (a space written after a word stamp moves to the word before), runs of them shrink to
 /// one, and the line's ends are trimmed, so the words joined are the line's clean text. A stamp
 /// followed by no text (the end of the last word) adds nothing.
@@ -193,9 +200,10 @@ fn split_words(text: &str, times: &[u64]) -> Option<(u64, Vec<LyricWord>)> {
     let base = times
         .iter()
         .copied()
-        .filter(|&t| t <= first_word + EARLY_WORD_MS)
+        .filter(|&t| t <= first_word.saturating_add(EARLY_WORD_MS))
         .max()
         .or_else(|| times.iter().copied().min())?;
+    let lead = base.min(first_word);
     let mut words: Vec<LyricWord> = Vec::new();
     for (at, raw) in pieces {
         let mut piece = String::new();
@@ -217,7 +225,7 @@ fn split_words(text: &str, times: &[u64]) -> Option<(u64, Vec<LyricWord>)> {
             continue;
         }
         words.push(LyricWord {
-            time_ms: at.unwrap_or(base),
+            time_ms: at.unwrap_or(lead),
             text: piece.to_owned(),
         });
     }
@@ -662,6 +670,35 @@ mod tests {
         let l = parse_lrc("[00:10.00][00:12.00]<00:10.50>Hey <00:11.00>you");
         assert_eq!(l[0].words, vec![word(10500, "Hey "), word(11000, "you")]);
         assert_eq!(l[1].words, vec![word(12500, "Hey "), word(13000, "you")]);
+    }
+
+    #[test]
+    fn parse_lrc_text_before_an_early_first_word_stamp_does_not_light_after_it() {
+        // The 30 s line stamp is 50 ms after the first word: the unstamped "Oh" starts with "Hey",
+        // not after it (the view lights words up to the first one later than the position).
+        let l = parse_lrc("[00:30.00][00:10.00]Oh <00:29.95>Hey");
+        assert_eq!(l[0].words, vec![word(9950, "Oh "), word(9950, "Hey")]);
+        assert_eq!(l[1].words, vec![word(29950, "Oh "), word(29950, "Hey")]);
+        // No line stamp at or before the first word: the text before it starts with it too.
+        let l = parse_lrc("[00:10.00]Oh <00:05.00>Hey");
+        assert_eq!(l[0].words, vec![word(5000, "Oh "), word(5000, "Hey")]);
+    }
+
+    #[test]
+    fn parse_lrc_huge_stamps_do_not_overflow() {
+        // A word stamp within a second of u64::MAX: adding the early margin or the line stamp
+        // must not overflow (a panic in debug builds).
+        let l = parse_lrc("[00:01.00]<0:18446744073709550.999>Hey");
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].text, "Hey");
+        // Stamps whose milliseconds do not fit a u64 are not stamps.
+        let l = parse_lrc("[00:01.00]<0:18446744073709552.000>Hey <307445734561826:00.00>you");
+        assert_eq!(
+            l[0].text,
+            "<0:18446744073709552.000>Hey <307445734561826:00.00>you"
+        );
+        assert!(l[0].words.is_empty());
+        assert!(parse_lrc("[307445734561826:00.00]Hey").is_empty());
     }
 
     #[test]
