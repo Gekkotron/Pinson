@@ -76,3 +76,15 @@ export function oneAtATime(open) {
     }
   };
 }
+
+/** How long the Sources sheet waits for its list before it gives up and says so. */
+export const LOAD_TIMEOUT_MS = 8000;
+
+/**
+ * `load(signal)` with a signal that aborts after `ms`: a request that stalls (the server gone
+ * without a quick connection error) fails instead of keeping the Sources pill busy until the
+ * browser gives up on it.
+ */
+export function timedLoad(load, ms = LOAD_TIMEOUT_MS) {
+  return load(AbortSignal.timeout(ms));
+}
