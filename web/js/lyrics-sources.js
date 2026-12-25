@@ -59,3 +59,20 @@ export function listSaver(put, { onSaved, onError }) {
     else onSaved();
   };
 }
+
+/**
+ * `open` run one at a time: a call while the last one hasn't finished (its sheet still loading or
+ * open) does nothing, so a double tap can't stack two sheets. `open` answers once its sheet is closed.
+ */
+export function oneAtATime(open) {
+  let busy = false;
+  return async (...args) => {
+    if (busy) return;
+    busy = true;
+    try {
+      await open(...args);
+    } finally {
+      busy = false;
+    }
+  };
+}

@@ -112,7 +112,10 @@ pub struct LyricsService {
     /// In the default order.
     providers: Vec<Arc<dyn LyricsProvider>>,
     db: Db,
+    /// Taken only to read or swap, never across a database write: lookups lock it.
     saved: Mutex<SavedSources>,
+    /// Held by a save for its whole length, so two saves can't store and swap out of order.
+    saving: Mutex<()>,
     cache: Mutex<Cache>,
 }
 
@@ -122,6 +125,7 @@ impl LyricsService {
         Self {
             providers,
             saved: Mutex::new(SavedSources::load(&db)),
+            saving: Mutex::new(()),
             db,
             cache: Mutex::new(Cache::default()),
         }
@@ -140,16 +144,18 @@ impl LyricsService {
     /// Saves a list [`LyricsService::check_sources`] accepts and forgets the cached lyrics, so
     /// the next lookup follows it. Writes to the database: call it off the async threads.
     pub fn save_sources(&self, update: &SourcesUpdate) -> anyhow::Result<SourceList> {
-        let mut saved = self.saved.lock().unwrap();
-        let next = saved.updated(update, &self.providers);
+        let _saving = self.saving.lock().unwrap();
+        let next = self.saved.lock().unwrap().updated(update, &self.providers);
+        // While the database is busy, lookups go on with the old list.
         next.store(&self.db)?;
-        *saved = next;
+        let list = next.list(&self.providers);
+        *self.saved.lock().unwrap() = next;
         let mut cache = self.cache.lock().unwrap();
         *cache = Cache {
             cleared: cache.cleared + 1,
             ..Cache::default()
         };
-        Ok(saved.list(&self.providers))
+        Ok(list)
     }
 
     /// `None` when no source has lyrics. Errors are not cached, nor are lyrics settled for because
