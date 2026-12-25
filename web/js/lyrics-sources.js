@@ -2,6 +2,8 @@
 // A list is `{preferWordByWord, sources: [{id, name, enabled, needsLogin, configured, timing}]}`; each
 // change answers a new one.
 
+import { ApiError } from './api.js';
+
 const TIMING = { word: 'Up to word-by-word', line: 'Line-synced', plain: 'Text only' };
 
 /** What a source can give at best, in words. */
@@ -83,8 +85,19 @@ export const LOAD_TIMEOUT_MS = 8000;
 /**
  * `load(signal)` with a signal that aborts after `ms`: a request that stalls (the server gone
  * without a quick connection error) fails instead of keeping the Sources pill busy until the
- * browser gives up on it.
+ * browser gives up on it. It also fails when the timeout cut the body short (send() answers null
+ * then) and when the answer is not a list object, so a caller never paints from a null list.
+ * A plain AbortController, not AbortSignal.timeout, which older phone browsers lack.
  */
-export function timedLoad(load, ms = LOAD_TIMEOUT_MS) {
-  return load(AbortSignal.timeout(ms));
+export async function timedLoad(load, ms = LOAD_TIMEOUT_MS) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  try {
+    const data = await load(ctl.signal);
+    if (ctl.signal.aborted) throw new ApiError(0, 'Server unreachable');
+    if (!data || typeof data !== 'object' || !Array.isArray(data.sources)) throw new ApiError(0, 'Unexpected answer from the server');
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
 }

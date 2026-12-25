@@ -113,3 +113,44 @@ test('a stalled load gives up after its timeout, and the next tap asks again', a
   await assert.rejects(open(), /Server unreachable/);
   assert.deepEqual(requests, ['/api/lyrics/sources', '/api/lyrics/sources'], 'each tap after the timeout starts a request');
 });
+
+test('a body that stalls after the headers gives up too, instead of answering null', async (t) => {
+  // The headers came, then the body stopped: send() turns the aborted json() into null, so the
+  // load itself resolves; the timeout must still count as a failure.
+  t.mock.method(globalThis, 'fetch', (_path, opts) =>
+    Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => new Promise((_, no) => opts.signal.addEventListener('abort', () => no(opts.signal.reason))),
+    }),
+  );
+  await assert.rejects(timedLoad(api.lyricsSources, 20), /Server unreachable/);
+});
+
+test('an answer that is not a list object is a failure, so the sheet keeps what it had', async (t) => {
+  t.mock.method(globalThis, 'fetch', () => Promise.resolve({ ok: true, status: 204, json: () => Promise.resolve(null) }));
+  await assert.rejects(timedLoad(api.lyricsSources, 1000), /Unexpected answer/);
+  const kept = list(source('a'));
+  assert.equal(await timedLoad(api.lyricsSources, 1000).catch(() => kept), kept);
+});
+
+test('the timeout works without AbortSignal.timeout, and stops once the load settled', async (t) => {
+  // Older browsers (before Chrome 103 / Safari 16) have no AbortSignal.timeout.
+  t.mock.method(AbortSignal, 'timeout', () => {
+    throw new TypeError('AbortSignal.timeout is not a function');
+  });
+  let signal;
+  const answer = list(source('a'));
+  assert.equal(
+    await timedLoad((s) => {
+      signal = s;
+      return Promise.resolve(answer);
+    }, 20),
+    answer,
+  );
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(signal.aborted, false, 'a settled load is not aborted later');
+
+  t.mock.method(globalThis, 'fetch', (_path, opts) => new Promise((_, no) => opts.signal.addEventListener('abort', () => no(opts.signal.reason))));
+  await assert.rejects(timedLoad(api.lyricsSources, 20), /Server unreachable/);
+});
