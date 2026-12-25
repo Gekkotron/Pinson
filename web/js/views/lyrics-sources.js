@@ -2,7 +2,7 @@
 // keep looking for word-by-word timing. Every change is saved at once.
 
 import * as api from '../api.js';
-import { listSaver, moveSource, oneAtATime, sourcesUpdate, switchSource, timingLabel } from '../lyrics-sources.js';
+import { listSaver, moveSource, oneAtATime, sourcesUpdate, switchSource, timedLoad, timingLabel } from '../lyrics-sources.js';
 import { h, iconButton, sheet, toast } from '../ui.js';
 
 /**
@@ -12,7 +12,7 @@ import { h, iconButton, sheet, toast } from '../ui.js';
 export const openLyricsSources = oneAtATime(async (onSaved) => {
   let list;
   try {
-    list = await api.lyricsSources();
+    list = await timedLoad(api.lyricsSources);
   } catch (err) {
     toast(err.message);
     return;
@@ -25,7 +25,7 @@ export const openLyricsSources = oneAtATime(async (onSaved) => {
     onError: async (err) => {
       toast(err.message);
       // Show what the server really has.
-      list = await api.lyricsSources().catch(() => list);
+      list = await timedLoad(api.lyricsSources).catch(() => list);
       paint();
     },
   });

@@ -1,7 +1,8 @@
 // Run with: node --test 'tests/web/*.test.mjs'
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { listSaver, moveSource, oneAtATime, sourcesUpdate, switchSource, timingLabel } from '../../web/js/lyrics-sources.js';
+import * as api from '../../web/js/api.js';
+import { listSaver, moveSource, oneAtATime, sourcesUpdate, switchSource, timedLoad, timingLabel } from '../../web/js/lyrics-sources.js';
 
 const source = (id, extra = {}) => ({ id, name: id, enabled: true, needsLogin: false, configured: true, timing: 'line', ...extra });
 const list = (...sources) => ({ preferWordByWord: false, sources });
@@ -95,4 +96,20 @@ test('a failed open lets the next one through', async () => {
   await assert.rejects(open(), /offline/);
   await assert.rejects(open(), /offline/);
   assert.equal(opens, 2);
+});
+
+test('a stalled load gives up after its timeout, and the next tap asks again', async (t) => {
+  // A fetch that never answers, like a server gone without a quick connection error; it only
+  // ends when its signal aborts, as the browser's does.
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', (path, opts) => {
+    requests.push(path);
+    return new Promise((_, no) => {
+      if (opts.signal) opts.signal.addEventListener('abort', () => no(opts.signal.reason));
+    });
+  });
+  const open = oneAtATime(() => timedLoad(api.lyricsSources, 20));
+  await assert.rejects(open(), /Server unreachable/);
+  await assert.rejects(open(), /Server unreachable/);
+  assert.deepEqual(requests, ['/api/lyrics/sources', '/api/lyrics/sources'], 'each tap after the timeout starts a request');
 });
