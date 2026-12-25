@@ -816,6 +816,22 @@ svg.icon { display: block; fill: currentColor; flex: none; }
   .now-lyrics:not(.user-scroll) { scrollbar-width: none; }
   .now-lyrics:not(.user-scroll)::-webkit-scrollbar { display: none; }
 }
+/* the Sources button scrolls away with the lyrics; not on the TV, where a remote can't work the sheet */
+.lyrics-top { display: flex; justify-content: flex-end; padding: 0 4px 8px; }
+.lyrics-top .pill { height: 36px; color: var(--text-2); font-size: 13px; }
+.lyrics-top + .lyrics-msg { height: calc(100% - 44px); }
+.now-tv .lyrics-top { display: none; }
+.now-tv .lyrics-top + .lyrics-msg { height: 100%; }
+.lyrics-sources-hint { margin: 0 12px 4px; color: var(--text-2); font-size: 13px; }
+.lyrics-sources { margin: 0; padding: 0; list-style: none; }
+.lyrics-source, .lyrics-prefer { display: flex; align-items: center; gap: 4px; min-height: 60px; padding: 4px 12px; }
+.lyrics-prefer { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.lyrics-source-text { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.lyrics-source-name { font-size: 16px; font-weight: 500; }
+.lyrics-source-note { color: var(--text-2); font-size: 13px; }
+:is(.lyrics-source, .lyrics-prefer) .switch { margin-left: 8px; }
+:is(.lyrics-source .switch, .lyrics-source .icon-btn):disabled { cursor: default; opacity: .35; }
+.lyrics-sources-said { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 .lyrics-synced { padding: 4px 0 0; }
 .lyrics-tail { height: 60%; min-height: 240px; }
 .lyric {

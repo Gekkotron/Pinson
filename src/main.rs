@@ -22,7 +22,7 @@ use pinson::healthz;
 use pinson::history::{self, History};
 use pinson::import::import_json_once;
 use pinson::loudness::{LevelCache, Loudness};
-use pinson::lyrics::{LrcLib, LyricsService};
+use pinson::lyrics::{LrcLib, LyricsService, builtin_providers};
 use pinson::moods::{MOODS_TTL, Moods, MoodsCache};
 use pinson::offline::{Mp3Downloader, Offline, OfflineIndex};
 use pinson::output::browser::DeviceHub;
@@ -213,8 +213,11 @@ async fn run(cfg: Config, errors: ErrorLog, deadline: shutdown::Clock) -> anyhow
     let searcher = Arc::new(YtmSearcher::lazy(cfg.ytm_cookie_file.clone()));
 
     let lyrics = Arc::new(LyricsService::new(
-        Arc::new(LrcLib::new("https://lrclib.net")),
-        searcher.clone(),
+        builtin_providers(
+            Arc::new(LrcLib::new("https://lrclib.net")),
+            searcher.clone(),
+        ),
+        db.clone(),
     ));
     let artwork = Arc::new(ArtworkProxy::youtube());
     let offline = Offline::new(

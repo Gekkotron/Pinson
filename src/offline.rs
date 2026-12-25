@@ -934,7 +934,7 @@ mod tests {
         use id3::{Tag, TagLike};
 
         use crate::artwork::ArtworkProxy;
-        use crate::lyrics::{LrcLib, LyricsService};
+        use crate::lyrics::{LrcLib, LyricsService, builtin_providers};
         use crate::search::YtmSearcher;
         use crate::source::{PcmSource, YtDlpFfmpegSource};
 
@@ -996,8 +996,11 @@ mod tests {
             Arc::new(source()),
             Arc::new(ArtworkProxy::new(vec!["127.0.0.1".into()])),
             Arc::new(LyricsService::new(
-                Arc::new(LrcLib::new(url)),
-                Arc::new(YtmSearcher::lazy(None)),
+                builtin_providers(
+                    Arc::new(LrcLib::new(url)),
+                    Arc::new(YtmSearcher::lazy(None)),
+                ),
+                Db::in_memory(),
             )),
         );
         let local_path = |id: &str| -> Option<String> {

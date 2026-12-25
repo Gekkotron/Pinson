@@ -3,15 +3,16 @@
 use std::time::Duration;
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{ApiError, ApiResult, Services, check_video_id};
+use super::{ApiError, ApiResult, Services, check_video_id, json_body};
 use crate::artwork::ArtworkError;
-use crate::lyrics::{Lyrics, LyricsQuery};
+use crate::lyrics::{Lyrics, LyricsQuery, SourceList, SourcesUpdate};
 
 #[derive(Deserialize)]
 pub(super) struct ArtworkParams {
@@ -220,6 +221,28 @@ pub(super) async fn lyrics(
             format!("lyrics failed: {e:#}"),
         )),
     }
+}
+
+/// `GET /api/lyrics/sources`: the lyrics sources in the order they are asked.
+pub(super) async fn lyrics_sources(State(app): State<Services>) -> Json<SourceList> {
+    Json(app.lyrics.sources())
+}
+
+/// `PUT /api/lyrics/sources`: save the order, the switches and "Prefer word-by-word", and forget
+/// the lyrics remembered under the old ones. Answers the new list.
+pub(super) async fn lyrics_sources_set(
+    State(app): State<Services>,
+    body: Result<Json<SourcesUpdate>, JsonRejection>,
+) -> ApiResult<Json<SourceList>> {
+    let update = json_body(body)?;
+    app.lyrics
+        .check_sources(&update)
+        .map_err(|why| ApiError(StatusCode::BAD_REQUEST, why))?;
+    let lyrics = app.lyrics.clone();
+    let list = tokio::task::spawn_blocking(move || lyrics.save_sources(&update))
+        .await
+        .map_err(|e| anyhow::anyhow!("lyrics sources task failed: {e}"))??;
+    Ok(Json(list))
 }
 
 #[cfg(test)]
