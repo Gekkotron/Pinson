@@ -26,7 +26,7 @@ use pinson::favorites::Favorites;
 use pinson::follows::Follows;
 use pinson::hidden::Hidden;
 use pinson::history::History;
-use pinson::lyrics::{LrcLibApi, LrcRecord, LyricsQuery, LyricsService};
+use pinson::lyrics::{LrcLibApi, LrcRecord, LyricsQuery, LyricsService, builtin_providers};
 use pinson::moods::MoodCategory;
 use pinson::moods::fake::FakeMoods;
 use pinson::mqtt::commands::{Outcome, dispatch};
@@ -297,6 +297,10 @@ fn services_parts(
     .expect("starting with no output does not wait")
     .unwrap();
     let offline = idle_offline(&db, &favorites);
+    let lyrics = Arc::new(LyricsService::new(
+        builtin_providers(Arc::new(FakeLrcLib), searcher.clone()),
+        db.clone(),
+    ));
     let services = Services {
         devices: DeviceHub::new(player.clone(), Duration::from_secs(10)),
         streams: Default::default(),
@@ -311,7 +315,7 @@ fn services_parts(
         colors: Arc::new(CoverColors::new(artwork.clone())),
         artwork,
         picore_api_url: None,
-        lyrics: Arc::new(LyricsService::new(Arc::new(FakeLrcLib), searcher)),
+        lyrics,
         outputs,
         radio,
         moods: Arc::new(FakeMoods::default()),
@@ -2075,6 +2079,86 @@ async fn queue_play_shuffle_ignores_out_of_range_start_index() {
 }
 
 #[tokio::test]
+async fn lyrics_sources_are_listed_in_the_default_order() {
+    let (status, body) = send(&app(), "GET", "/api/lyrics/sources", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({
+            "preferWordByWord": false,
+            "sources": [
+                {"id": "lrclib", "name": "LRCLIB", "enabled": true, "needsLogin": false,
+                 "configured": true, "timing": "word"},
+                {"id": "youtube", "name": "YouTube Music", "enabled": true, "needsLogin": false,
+                 "configured": true, "timing": "plain"},
+            ],
+        })
+    );
+}
+
+#[tokio::test]
+async fn saved_lyrics_sources_apply_at_once_and_survive_a_restart() {
+    let song = "/api/lyrics?videoId=abc00000000&title=One%20More%20Time&artists=Daft%20Punk";
+    let services = services();
+    let db = services.db.clone();
+    let app = app_from(services);
+    assert_eq!(send(&app, "GET", song, None).await.0, StatusCode::OK);
+
+    let body =
+        json!({"preferWordByWord": true, "order": ["youtube", "lrclib"], "enabled": ["youtube"]});
+    let (status, saved) = send(&app, "PUT", "/api/lyrics/sources", Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["preferWordByWord"], true);
+    let shown: Vec<_> = saved["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap(), s["enabled"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(shown, [("youtube", true), ("lrclib", false)]);
+    // The remembered LRCLIB answer is gone, and LRCLIB is not asked again.
+    assert_eq!(send(&app, "GET", song, None).await.0, StatusCode::NOT_FOUND);
+
+    let mut restarted = self::services();
+    restarted.lyrics = Arc::new(LyricsService::new(
+        builtin_providers(Arc::new(FakeLrcLib), Arc::new(FakeSearcher::default())),
+        db,
+    ));
+    let (_, list) = send(&app_from(restarted), "GET", "/api/lyrics/sources", None).await;
+    assert_eq!(list, saved);
+}
+
+#[tokio::test]
+async fn lyrics_sources_put_rejects_bad_lists() {
+    let app = app();
+    for (body, why) in [
+        (
+            json!({"preferWordByWord": false, "order": ["lrclib", "youtube", "x"], "enabled": []}),
+            "unknown lyrics source: x",
+        ),
+        (
+            json!({"preferWordByWord": false, "order": ["lrclib", "youtube"], "enabled": ["x"]}),
+            "unknown lyrics source: x",
+        ),
+        (
+            json!({"preferWordByWord": false, "order": ["lrclib"], "enabled": []}),
+            "order must list every lyrics source once",
+        ),
+        (
+            json!({"preferWordByWord": false, "order": ["lrclib", "youtube", "lrclib"], "enabled": []}),
+            "order must list every lyrics source once",
+        ),
+        (json!({"order": ["lrclib", "youtube"], "enabled": []}), ""),
+    ] {
+        let (status, res) = send(&app, "PUT", "/api/lyrics/sources", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(res["error"].as_str().unwrap().contains(why), "{res}");
+    }
+    let (_, list) = send(&app, "GET", "/api/lyrics/sources", None).await;
+    assert_eq!(list["sources"][1]["enabled"], true, "nothing was saved");
+}
+
+#[tokio::test]
 async fn lyrics_route_ok_404_400() {
     let app = app();
     let (status, body) = send(
@@ -2152,7 +2236,10 @@ async fn lyrics_route_ok_404_400() {
 #[ignore = "hits lrclib.net"]
 async fn live_lrclib_one_more_time_is_synced() {
     let lrclib = pinson::lyrics::LrcLib::new("https://lrclib.net");
-    let svc = LyricsService::new(Arc::new(lrclib), Arc::new(FakeSearcher::default()));
+    let svc = LyricsService::new(
+        builtin_providers(Arc::new(lrclib), Arc::new(FakeSearcher::default())),
+        Db::in_memory(),
+    );
     let found = svc
         .lyrics(&LyricsQuery {
             video_id: "FGBhQbmPwH8".into(),
@@ -4315,6 +4402,10 @@ fn services_with_device() -> (Services, DeviceHub) {
     let artwork = Arc::new(ArtworkProxy::youtube());
     let favorites = Favorites::in_memory();
     let offline = idle_offline(&db, &favorites);
+    let lyrics = Arc::new(LyricsService::new(
+        builtin_providers(Arc::new(FakeLrcLib), searcher.clone()),
+        db.clone(),
+    ));
     let services = Services {
         devices: hub.clone(),
         streams: Default::default(),
@@ -4329,7 +4420,7 @@ fn services_with_device() -> (Services, DeviceHub) {
         colors: Arc::new(CoverColors::new(artwork.clone())),
         artwork,
         picore_api_url: None,
-        lyrics: Arc::new(LyricsService::new(Arc::new(FakeLrcLib), searcher)),
+        lyrics,
         outputs,
         radio,
         moods: Arc::new(FakeMoods::default()),

@@ -931,7 +931,7 @@ Both fields are `null` when the cover cannot be coloured: the image host failed,
 
 ### GET /api/lyrics
 
-Lyrics for one song, synced to the time when LRCLIB has them. Send the song's own fields; the server never looks the song up by id alone.
+Lyrics for one song, synced to the time when a source has them. Send the song's own fields; the server never looks the song up by id alone.
 
 Query: `videoId`, `title` and `artists` (required, URL-encoded); `album` and `durationSecs` (optional, but `durationSecs` makes the match much better).
 
@@ -960,18 +960,26 @@ Response `200`:
 | Field | Type | Notes |
 |---|---|---|
 | `videoId` | string | Echo of the request. |
-| `source` | string | `"lrclib"` or `"youtube"`. |
+| `source` | string | The source they come from: `"lrclib"` or `"youtube"` (more ids will come; see [GET /api/lyrics/sources](#get-apilyricssources)). |
 | `synced` | boolean | `true` when `lines` holds time-stamped lines. |
 | `lines` | array | `{timeMs, text, words?}`, sorted by `timeMs`. Empty when `synced` is `false`. An empty `text` is a gap between verses; keep it as spacing. |
-| `lines[].words` | array | Only when the record has word stamps (`<mm:ss.xx>` in "enhanced LRC"; few LRCLIB records do): `{timeMs, text}` per word or syllable, in order. Each `text` keeps the space after it, so the words joined are the line's `text`. Without it, time the words yourself (the web app shares the time to the next line out by word length). |
+| `lines[].words` | array | Only when the source has word timing (on LRCLIB, few records do: the ones in "enhanced LRC", with `<mm:ss.xx>` word stamps): `{timeMs, text}` per word or syllable, in order. Each `text` keeps the space after it, so the words joined are the line's `text`. Without it, time the words yourself (the web app shares the time to the next line out by word length). |
 | `plain` | string or `null` | Unsynced text. Set when there are no `lines`; may also accompany them. |
 | `instrumental` | boolean | `true` for an instrumental track: `lines` is empty and `plain` is `null`. Show "Instrumental". |
 
-Source order: synced lyrics from LRCLIB, then plain lyrics from LRCLIB, then plain lyrics from YouTube Music. The server uses the first source that has lyrics. An LRCLIB match must be within 3 s of `durationSecs` (when sent). Otherwise the server searches LRCLIB for a record that is. LRCLIB often holds several synced uploads of the same cut, and some are a second or two late. When there are at least three, the server serves the one whose line times agree best with the others.
+Source order: the server reads the sources that are on in the listener's order (see [GET /api/lyrics/sources](#get-apilyricssources); by default LRCLIB, then YouTube Music).
+
+- Lyrics with word timing end the search. So do lyrics with line timing, unless "Prefer word-by-word" is on.
+- Plain text never ends it while a later source could still have timed lyrics.
+- At the end of the list, the best timing found wins (word, then line, then plain text), and the earlier source on a tie.
+- An `instrumental` answer ends the search. Lyrics an earlier source already had are still served instead of it.
+- A source that fails, or takes longer than 5 s, is skipped. A slow source delays the next one by 1.5 s at most (less in a long list), so an answer takes 10 s at most.
+
+An LRCLIB match must be within 3 s of `durationSecs` (when sent). Otherwise the server searches LRCLIB for a record that is. LRCLIB often holds several synced uploads of the same cut, and some are a second or two late. When there are at least three, the server serves the one whose line times agree best with the others.
 
 To highlight a line, find the last line whose `timeMs` is at most the extrapolated position (see [Position](#position)). Show the first line as current only once `positionRunning` is true. The same goes for the words of the current line, in a karaoke highlight.
 
-The server remembers answers for the last 200 songs, including "no lyrics". Failures are not remembered, so retrying later works.
+The server remembers answers for the last 200 songs, including "no lyrics". Failures are not remembered, nor are lyrics it settled for because a source with better timing failed, so retrying later works. Saving the source list forgets them all.
 
 | Status | Body | Cause |
 |---|---|---|
@@ -979,7 +987,54 @@ The server remembers answers for the last 200 songs, including "no lyrics". Fail
 | 400 | `{"error": "videoId must be a YouTube video id (11 letters, digits, - or _)"}` | `videoId` is not 11 letters, digits, `-` or `_`. |
 | 400 | `{"error": "durationSecs must be a whole number of seconds"}` | `durationSecs` is not a non-negative integer. An empty value counts as absent. |
 | 404 | `{"error": "no lyrics"}` | No source has lyrics for this song. |
-| 502 | `{"error": "lyrics failed: <message>"}` | LRCLIB or YouTube Music failed. |
+| 502 | `{"error": "lyrics failed: <message>"}` | No source had lyrics, and at least one failed. |
+
+### GET /api/lyrics/sources
+
+Where lyrics come from, in the order the sources are asked. The list is shared by every client and kept across restarts.
+
+Response `200`:
+
+```json
+{
+  "preferWordByWord": false,
+  "sources": [
+    { "id": "lrclib", "name": "LRCLIB", "enabled": true, "needsLogin": false, "configured": true, "timing": "word" },
+    { "id": "youtube", "name": "YouTube Music", "enabled": true, "needsLogin": false, "configured": true, "timing": "plain" }
+  ]
+}
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `preferWordByWord` | boolean | `true` to keep looking down the list when a source only has line timing. `false` by default. |
+| `sources[].id` | string | The `source` of its lyrics in `GET /api/lyrics`. |
+| `sources[].name` | string | Its name, to show. |
+| `sources[].enabled` | boolean | Whether it is asked. Always `false` while `configured` is `false`. |
+| `sources[].needsLogin` | boolean | Whether it needs a login. |
+| `sources[].configured` | boolean | Whether that login is set up; `true` when it needs none. |
+| `sources[].timing` | string | The best it can give: `"word"`, `"line"` or `"plain"` (text only). |
+
+A source added by a later version of Pinson goes in at its default position in the saved list, switched on.
+
+### PUT /api/lyrics/sources
+
+Saves the list. The next `GET /api/lyrics` follows it.
+
+```http
+PUT /api/lyrics/sources
+Content-Type: application/json
+
+{ "preferWordByWord": true, "order": ["youtube", "lrclib"], "enabled": ["lrclib"] }
+```
+
+All three fields are required. `order` lists every source's id once, the first one asked first. `enabled` lists the ids of the ones that are on; it may be empty. A source that is not `configured` keeps its own switch whatever `enabled` says: it stays off until its login is set up. Response `200`: the new list, as `GET /api/lyrics/sources`.
+
+| Status | Body | Cause |
+|---|---|---|
+| 400 | `{"error": "unknown lyrics source: x"}` | `order` or `enabled` has an id that is not a source. |
+| 400 | `{"error": "order must list every lyrics source once"}` | `order` leaves out or repeats a source. |
+| 400 | `{"error": "<message>"}` | The body is not valid JSON, or a field is missing or has the wrong type. |
 
 ### GET /api/state
 

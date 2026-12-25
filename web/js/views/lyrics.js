@@ -9,7 +9,8 @@ import { icon } from '../icons.js';
 import { lineWords, wordAt } from '../lyric-words.js';
 import { scrollReveal } from '../scroll-reveal.js';
 import { store } from '../store.js';
-import { h, reducedMotion, seekTo } from '../ui.js';
+import { h, pillButton, reducedMotion, seekTo } from '../ui.js';
+import { openLyricsSources } from './lyrics-sources.js';
 
 const FOLLOW_PAUSE_MS = 4000; // auto-scroll rests this long after the user scrolls or touches
 const ANCHOR = 1 / 3; // the current line sits about a third from the top
@@ -46,6 +47,12 @@ function startFetch(song) {
 /** Starts fetching the lyrics of `song` unless they are already fetched or on their way (one slot). */
 export function prefetchLyrics(song) {
   if (song && (!entry || entry.videoId !== song.videoId)) startFetch(song);
+}
+
+/** Fetches the shown song's lyrics again (the sources changed). */
+function reloadLyrics() {
+  entry = null;
+  for (const fn of [...listeners]) fn();
 }
 
 /** Index of the last line with timeMs <= pos whose text is not empty (gaps keep the previous line), or -1. */
@@ -97,6 +104,10 @@ export function mountLyrics(pane, root) {
   const message = (text, ...extra) =>
     h('div', { class: 'lyrics-msg' }, icon('lyrics', { size: 32 }), h('p', { text }), ...extra);
 
+  // Above every state, "No lyrics" included: that is when another source is wanted.
+  const sources = h('div', { class: 'lyrics-top' }, pillButton('lyrics', 'Sources', () => openLyricsSources(reloadLyrics)));
+  const show = (...content) => pane.replaceChildren(sources, ...content);
+
   const paint = (e) => {
     rendered = e;
     shownStatus = e ? e.status : '';
@@ -110,9 +121,9 @@ export function mountLyrics(pane, root) {
     pane.scrollTop = 0;
     if (!e) return pane.replaceChildren();
     if (e.status === 'loading') {
-      return pane.replaceChildren(h('div', { class: 'lyrics-loading', 'aria-label': 'Loading lyrics', role: 'status' }, h('i'), h('i'), h('i'), h('i')));
+      return show(h('div', { class: 'lyrics-loading', 'aria-label': 'Loading lyrics', role: 'status' }, h('i'), h('i'), h('i'), h('i')));
     }
-    if (e.status === 'none') return pane.replaceChildren(message('No lyrics'));
+    if (e.status === 'none') return show(message('No lyrics'));
     if (e.status === 'error') {
       const retry = h(
         'button',
@@ -128,10 +139,10 @@ export function mountLyrics(pane, root) {
         },
         'Retry',
       );
-      return pane.replaceChildren(message(e.message, retry));
+      return show(message(e.message, retry));
     }
     const d = e.data;
-    if (d.instrumental) return pane.replaceChildren(message('Instrumental'));
+    if (d.instrumental) return show(message('Instrumental'));
     if (d.synced && d.lines && d.lines.length) {
       lines = d.lines;
       const box = h('div', { class: 'lyrics-synced', onclick: lineClicked });
@@ -139,12 +150,12 @@ export function mountLyrics(pane, root) {
       wordEls = words.map((ws) => ws.map((w) => h('span', { class: 'w', text: w.text })));
       lineEls = lines.map((l, i) => h('p', { class: l.text.trim() ? 'lyric future' : 'lyric gap', 'aria-hidden': l.text.trim() ? null : 'true' }, ...wordEls[i]));
       box.append(...lineEls, h('div', { class: 'lyrics-tail', 'aria-hidden': 'true' }));
-      pane.replaceChildren(box);
+      show(box);
       instantScroll = true;
       return;
     }
-    if (d.plain && d.plain.trim()) return pane.replaceChildren(h('div', { class: 'lyrics-plain', text: d.plain.trim() }));
-    pane.replaceChildren(message('No lyrics'));
+    if (d.plain && d.plain.trim()) return show(h('div', { class: 'lyrics-plain', text: d.plain.trim() }));
+    show(message('No lyrics'));
   };
 
   const sync = () => {

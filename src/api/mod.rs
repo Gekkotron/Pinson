@@ -176,6 +176,10 @@ pub fn router(services: Services) -> Router {
         .route("/api/artwork/color", get(artwork::artwork_color))
         .route("/api/artwork/animated", get(artwork::animated_artwork))
         .route("/api/lyrics", get(artwork::lyrics))
+        .route(
+            "/api/lyrics/sources",
+            get(artwork::lyrics_sources).put(artwork::lyrics_sources_set),
+        )
         // State and queue
         .route("/api/state", get(queue::state))
         .route("/api/queue/next", post(queue::queue_next))

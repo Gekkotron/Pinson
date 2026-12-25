@@ -231,6 +231,10 @@ export function lyrics(song, signal) {
   if (song.durationSecs) q.set('durationSecs', String(song.durationSecs));
   return get(`/api/lyrics?${q}`, signal);
 }
+/** Where lyrics come from: `{ preferWordByWord, sources: [{ id, name, enabled, needsLogin, configured, timing }] }`. */
+export const lyricsSources = (signal) => get('/api/lyrics/sources', signal);
+/** Saves `{ preferWordByWord, order: [every id], enabled: [ids] }`. */
+export const setLyricsSources = (update) => send('PUT', '/api/lyrics/sources', update);
 
 
 // ---------- sleep timer ----------

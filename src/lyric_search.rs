@@ -484,9 +484,10 @@ pub trait LyricFetcher: Send + Sync {
 
 #[async_trait]
 impl LyricFetcher for LyricsService {
-    /// Leaves the lyrics view's cache as it is: the sweeper would push out the song on screen.
+    /// Only the text is stored, so the first source with any will do. Leaves the lyrics view's
+    /// cache as it is: the sweeper would push out the song on screen.
     async fn fetch(&self, q: &LyricsQuery) -> anyhow::Result<Option<Lyrics>> {
-        self.lyrics_uncached(q).await
+        self.any_text(q).await
     }
 }
 
@@ -552,7 +553,7 @@ mod tests {
     use super::*;
     use crate::favorites::Favorites;
     use crate::history::History;
-    use crate::lyrics::{LyricLine, LyricsSource};
+    use crate::lyrics::{LRCLIB, LyricLine};
 
     // Made-up lines only: never real lyrics.
     const HARBOUR: &str = "Silver kites above the harbour\nWe were counting paper boats\nLanterns drifting down the river\nTell me where the morning goes";
@@ -822,7 +823,7 @@ mod tests {
     fn stored_text_keeps_only_the_words() {
         let synced = Lyrics {
             video_id: "v".into(),
-            source: LyricsSource::Lrclib,
+            source: LRCLIB,
             synced: true,
             lines: vec![
                 LyricLine {
@@ -963,7 +964,7 @@ mod tests {
             }
             Ok(Some(Lyrics {
                 video_id: q.video_id.clone(),
-                source: LyricsSource::Lrclib,
+                source: LRCLIB,
                 synced: false,
                 lines: vec![],
                 plain: Some(HARBOUR.into()),
