@@ -2,11 +2,14 @@
 // keep looking for word-by-word timing. Every change is saved at once.
 
 import * as api from '../api.js';
-import { listSaver, moveSource, sourcesUpdate, switchSource, timingLabel } from '../lyrics-sources.js';
+import { listSaver, moveSource, oneAtATime, sourcesUpdate, switchSource, timingLabel } from '../lyrics-sources.js';
 import { h, iconButton, sheet, toast } from '../ui.js';
 
-/** Opens the sheet. `onSaved()` runs after each saved change. */
-export async function openLyricsSources(onSaved) {
+/**
+ * Opens the sheet; does nothing while it is already loading or open. `onSaved()` runs after each
+ * saved change.
+ */
+export const openLyricsSources = oneAtATime(async (onSaved) => {
   let list;
   try {
     list = await api.lyricsSources();
@@ -87,5 +90,5 @@ export async function openLyricsSources(onSaved) {
 
   const body = h('div', {}, h('p', { class: 'lyrics-sources-hint', text: 'Asked from the top until one has synced lyrics.' }), rows, prefer, said);
   paint();
-  sheet(body, { title: 'Lyrics sources', closeButton: true });
-}
+  await sheet(body, { title: 'Lyrics sources', closeButton: true }).closed;
+});

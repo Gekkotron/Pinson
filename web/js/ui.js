@@ -17,6 +17,7 @@ import { nextRepeat, repeatLabel } from './repeat.js';
 import { artworkAt, artworkFallback, coverPx, drawnPx, isMissingFrame, rememberDrawnPx, rememberShown, shownSrc } from './artwork.js';
 import { artistNameHref } from './artist-page.js';
 import { firstArtist } from './hidden.js';
+import { FOCUSABLE, firstFocusable } from './first-focus.js';
 import { go } from './router.js';
 import { icon, setIcon } from './icons.js';
 import { positionMs, store } from './store.js';
@@ -531,8 +532,8 @@ export function sheet(content, { title, cls = '', closeButton = false } = {}) {
   layer.firstChild.addEventListener('click', close);
   document.body.append(layer);
   requestAnimationFrame(() => layer.classList.add('in'));
-  // Focus the first control of the content; the × only when there is none.
-  const first = body.querySelector('button, [href], input, [tabindex="0"]') || x;
+  // Focus the first control of the content that can take it; the × only when there is none.
+  const first = firstFocusable(body.querySelectorAll(FOCUSABLE)) || x;
   (first || panel).focus({ preventScroll: true });
   if (!first) panel.tabIndex = -1;
   return { el: panel, close, closed };

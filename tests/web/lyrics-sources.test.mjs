@@ -1,7 +1,7 @@
 // Run with: node --test 'tests/web/*.test.mjs'
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { listSaver, moveSource, sourcesUpdate, switchSource, timingLabel } from '../../web/js/lyrics-sources.js';
+import { listSaver, moveSource, oneAtATime, sourcesUpdate, switchSource, timingLabel } from '../../web/js/lyrics-sources.js';
 
 const source = (id, extra = {}) => ({ id, name: id, enabled: true, needsLogin: false, configured: true, timing: 'line', ...extra });
 const list = (...sources) => ({ preferWordByWord: false, sources });
@@ -65,4 +65,34 @@ test('quick changes are saved one at a time, skipping the ones in between', asyn
   save(4);
   await answer(new Error('down'));
   assert.deepEqual(events, ['saved', 'down']);
+});
+
+test('a second open while the sheet is loading or open is ignored', async () => {
+  let opens = 0;
+  let close;
+  const open = oneAtATime(async () => {
+    opens += 1;
+    await new Promise((r) => (close = r));
+  });
+  const first = open();
+  await open();
+  await open();
+  assert.equal(opens, 1, 'a double tap opens one sheet');
+  close();
+  await first;
+  const second = open();
+  assert.equal(opens, 2, 'once closed it opens again');
+  close();
+  await second;
+});
+
+test('a failed open lets the next one through', async () => {
+  let opens = 0;
+  const open = oneAtATime(async () => {
+    opens += 1;
+    throw new Error('offline');
+  });
+  await assert.rejects(open(), /offline/);
+  await assert.rejects(open(), /offline/);
+  assert.equal(opens, 2);
 });

@@ -896,6 +896,48 @@ mod list {
         assert_eq!(source(&svc).await, Some("other"));
     }
 
+    #[test]
+    fn lookups_do_not_wait_for_a_save_stuck_on_the_database() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (a, b) = (
+            Fake::new("a", Line).has(Line),
+            Fake::new("b", Line).has(Line),
+        );
+        let db = Db::in_memory();
+        let svc = service([&a, &b], &db);
+        std::thread::scope(|s| {
+            let svc = &svc;
+            // Another writer has the connection: the save waits for it.
+            let busy = db.hold();
+            let save = s.spawn(|| svc.save_sources(&update(false, &["b", "a"], &["a", "b"])));
+            std::thread::sleep(Duration::from_millis(100));
+            let (tx, rx) = mpsc::channel();
+            s.spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let found = runtime.block_on(source(svc));
+                let _ = tx.send((svc.sources(), found));
+            });
+            let (list, found) = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a lookup waited for the save");
+            // The save isn't in yet: lookups still follow the old list.
+            assert_eq!(list.sources[0].id, "a");
+            assert_eq!(found, Some("a"));
+            drop(busy);
+            assert_eq!(save.join().unwrap().unwrap().sources[0].id, "b");
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert_eq!(runtime.block_on(source(&svc)), Some("b"));
+    }
+
     #[tokio::test]
     async fn the_sweeper_stops_at_the_first_source_with_lyrics() {
         let none = Fake::new("none", Word);

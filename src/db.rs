@@ -233,6 +233,13 @@ impl Db {
         Ok(f(&mut conn)?)
     }
 
+    /// Takes the connection until the guard is dropped, like a long write would: for tests of
+    /// what waits on the database.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Whether the database answers within `timeout`: waits for the lock
     /// without blocking on it (so a deadlock can't hang the caller), then
     /// runs `SELECT 1`. For the `/healthz` probe and the watchdog.
