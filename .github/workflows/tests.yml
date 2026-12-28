@@ -21,7 +21,7 @@ jobs:
     name: Rust (fmt + clippy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # cpal (local-audio, a default feature) needs ALSA headers to build.
       - name: Install ALSA headers
@@ -46,7 +46,7 @@ jobs:
     name: Rust (cargo test)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       # The audio pipeline tests run tests/fixtures/fake-yt-dlp.sh through ffmpeg.
       - name: Install ffmpeg
@@ -69,9 +69,9 @@ jobs:
     name: Web (node --test)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
 
