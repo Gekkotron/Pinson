@@ -39,16 +39,15 @@ pub fn watch_track_song(t: &WatchPlaylistTrack) -> Song {
 #[async_trait]
 impl Radio for YtmSearcher {
     async fn radio(&self, video_id: &str) -> anyhow::Result<Vec<Song>> {
-        let tracks = match self.client().await? {
-            Client::Anonymous(yt) => {
-                yt.get_watch_playlist_from_video_id(VideoID::from_raw(video_id))
-                    .await?
-            }
-            Client::Browser(yt) => {
-                yt.get_watch_playlist_from_video_id(VideoID::from_raw(video_id))
-                    .await?
-            }
-        };
+        let tracks = self
+            .with_client(|client| async move {
+                let id = VideoID::from_raw(video_id);
+                Ok(match client {
+                    Client::Anonymous(yt) => yt.get_watch_playlist_from_video_id(id).await?,
+                    Client::Browser(yt) => yt.get_watch_playlist_from_video_id(id).await?,
+                })
+            })
+            .await?;
         Ok(tracks.iter().map(watch_track_song).collect())
     }
 }

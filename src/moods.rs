@@ -134,17 +134,23 @@ async fn playlists_of<A: AuthToken>(
 #[async_trait]
 impl Moods for YtmSearcher {
     async fn categories(&self) -> anyhow::Result<Vec<MoodCategory>> {
-        match self.client().await? {
-            Client::Anonymous(yt) => categories_of(&yt).await,
-            Client::Browser(yt) => categories_of(&yt).await,
-        }
+        self.with_client(|client| async move {
+            match client {
+                Client::Anonymous(yt) => categories_of(&yt).await,
+                Client::Browser(yt) => categories_of(&yt).await,
+            }
+        })
+        .await
     }
 
     async fn playlists(&self, params: &str) -> anyhow::Result<Vec<CollectionSummary>> {
-        match self.client().await? {
-            Client::Anonymous(yt) => playlists_of(&yt, params).await,
-            Client::Browser(yt) => playlists_of(&yt, params).await,
-        }
+        self.with_client(|client| async move {
+            match client {
+                Client::Anonymous(yt) => playlists_of(&yt, params).await,
+                Client::Browser(yt) => playlists_of(&yt, params).await,
+            }
+        })
+        .await
     }
 }
 

@@ -1,6 +1,7 @@
 //! YouTube Music search through `ytmapi-rs`.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
@@ -185,11 +186,16 @@ pub trait Searcher: Send + Sync + 'static {
     async fn suggestions(&self, query: &str) -> anyhow::Result<Vec<Suggestion>>;
 }
 
+/// How long one YouTube Music session is used before a new one is made.
+/// YouTube stops answering an anonymous session after a few days (T-829);
+/// [`SessionSlot::run`] also replaces one it rejects sooner.
+pub const SESSION_MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
+
 /// Searches YouTube Music. Connects on first use and retries after a failed
 /// connect, so the server starts even when YouTube is unreachable.
 pub struct YtmSearcher {
     cookie_file: Option<PathBuf>,
-    client: Mutex<Option<Client>>,
+    sessions: SessionSlot<Client>,
 }
 
 #[derive(Clone)]
@@ -202,7 +208,7 @@ impl YtmSearcher {
     /// Connects now, without auth.
     pub async fn new() -> anyhow::Result<Self> {
         let searcher = Self::lazy(None);
-        searcher.client().await?;
+        searcher.sessions.get(|| searcher.connect()).await?;
         Ok(searcher)
     }
 
@@ -211,43 +217,148 @@ impl YtmSearcher {
     pub fn lazy(cookie_file: Option<PathBuf>) -> Self {
         Self {
             cookie_file,
-            client: Mutex::new(None),
+            sessions: SessionSlot::new(SESSION_MAX_AGE),
         }
     }
 
-    pub(crate) async fn client(&self) -> anyhow::Result<Client> {
-        let mut slot = self.client.lock().await;
-        if let Some(client) = slot.as_ref() {
-            return Ok(client.clone());
-        }
-        let client = match &self.cookie_file {
+    async fn connect(&self) -> anyhow::Result<Client> {
+        Ok(match &self.cookie_file {
             None => Client::Anonymous(anonymous_session().await?),
             Some(path) => Client::Browser(
                 YtMusic::from_cookie_file(path)
                     .await
                     .with_context(|| format!("reading YouTube Music cookie {}", path.display()))?,
             ),
-        };
-        *slot = Some(client.clone());
-        Ok(client)
+        })
+    }
+
+    /// Runs `call` on the current session; see [`SessionSlot::run`].
+    pub(crate) async fn with_client<T, F, Fut>(&self, call: F) -> anyhow::Result<T>
+    where
+        F: Fn(Client) -> Fut,
+        Fut: Future<Output = anyhow::Result<T>>,
+    {
+        self.sessions.run(|| self.connect(), call).await
     }
 }
 
 #[async_trait]
 impl Searcher for YtmSearcher {
     async fn search(&self, query: &str) -> anyhow::Result<Vec<Song>> {
-        match self.client().await? {
-            Client::Anonymous(yt) => search_songs(&yt, query).await,
-            Client::Browser(yt) => search_songs(&yt, query).await,
-        }
+        self.with_client(|client| async move {
+            match client {
+                Client::Anonymous(yt) => search_songs(&yt, query).await,
+                Client::Browser(yt) => search_songs(&yt, query).await,
+            }
+        })
+        .await
     }
 
     async fn suggestions(&self, query: &str) -> anyhow::Result<Vec<Suggestion>> {
-        match self.client().await? {
-            Client::Anonymous(yt) => suggestions_for(&yt, query).await,
-            Client::Browser(yt) => suggestions_for(&yt, query).await,
+        self.with_client(|client| async move {
+            match client {
+                Client::Anonymous(yt) => suggestions_for(&yt, query).await,
+                Client::Browser(yt) => suggestions_for(&yt, query).await,
+            }
+        })
+        .await
+    }
+}
+
+/// One cached session; `id` tells sessions apart, so calls that fail together
+/// on one session replace it only once.
+struct Session<C> {
+    client: C,
+    made: Instant,
+    id: u64,
+}
+
+/// The session every YouTube Music call shares, made on first use and
+/// replaced when it gets older than `max_age` or YouTube rejects it.
+pub(crate) struct SessionSlot<C> {
+    max_age: Duration,
+    state: Mutex<(Option<Session<C>>, u64)>,
+}
+
+impl<C: Clone> SessionSlot<C> {
+    pub(crate) fn new(max_age: Duration) -> Self {
+        Self {
+            max_age,
+            state: Mutex::new((None, 0)),
         }
     }
+
+    /// The current session and its id, made with `make` when there is none
+    /// or it is too old. A failed `make` leaves the slot empty, to try again
+    /// on the next call.
+    async fn get<M, MF>(&self, make: M) -> anyhow::Result<(C, u64)>
+    where
+        M: FnOnce() -> MF,
+        MF: Future<Output = anyhow::Result<C>>,
+    {
+        let mut state = self.state.lock().await;
+        if let Some(s) = &state.0
+            && s.made.elapsed() < self.max_age
+        {
+            return Ok((s.client.clone(), s.id));
+        }
+        let client = make().await?;
+        state.1 += 1;
+        let id = state.1;
+        state.0 = Some(Session {
+            client: client.clone(),
+            made: Instant::now(),
+            id,
+        });
+        Ok((client, id))
+    }
+
+    /// Drops session `id`, unless another call already replaced it.
+    async fn forget(&self, id: u64) {
+        let mut state = self.state.lock().await;
+        if state.0.as_ref().is_some_and(|s| s.id == id) {
+            state.0 = None;
+        }
+    }
+
+    /// Runs `call` on the session. When YouTube rejects the session
+    /// ([`is_session_rejected`]), makes a new one and runs `call` once more.
+    pub(crate) async fn run<T, M, MF, F, Fut>(&self, make: M, call: F) -> anyhow::Result<T>
+    where
+        M: Fn() -> MF,
+        MF: Future<Output = anyhow::Result<C>>,
+        F: Fn(C) -> Fut,
+        Fut: Future<Output = anyhow::Result<T>>,
+    {
+        let (client, id) = self.get(&make).await?;
+        match call(client).await {
+            Err(e) if is_session_rejected(&e) => {
+                tracing::warn!("YouTube Music rejected the session, retrying on a new one: {e:#}");
+                self.forget(id).await;
+                let (client, _) = self.get(&make).await?;
+                call(client).await
+            }
+            other => other,
+        }
+    }
+}
+
+/// Whether `e` says YouTube refused the session rather than the query: an
+/// answer that isn't JSON at all (an HTML page; `ytmapi-rs` reports "Response
+/// is invalid json", `serde_json` "expected value at line 1 column 1"), or
+/// HTTP 400, 401 or 403. A page that is JSON but laid out differently, or a
+/// missing album, is the query's problem and is not retried.
+pub(crate) fn is_session_rejected(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        if let Some(json) = cause.downcast_ref::<serde_json::Error>() {
+            return json.is_syntax() && json.line() == 1 && json.column() == 1;
+        }
+        let text = cause.to_string();
+        text.starts_with("Response is invalid json")
+            || ["400", "401", "403"]
+                .iter()
+                .any(|code| text.starts_with(&format!("Http error code {code} ")))
+    })
 }
 
 /// Autocomplete for `query`. `ytmapi-rs` 0.3.3 knows only one layout of the
@@ -263,7 +374,7 @@ async fn suggestions_for<A: AuthToken>(
     match ytmapi_rs::process_json::<_, A>(json.clone(), query) {
         Ok(found) => Ok(to_suggestions(&found)),
         Err(e) => {
-            let page: Value = serde_json::from_str(&json).unwrap_or_default();
+            let page: Value = parse_page(&json);
             let Some(found) = suggestions_from_page(&page) else {
                 return Err(e.into());
             };
@@ -282,7 +393,7 @@ async fn search_songs<A: AuthToken>(yt: &YtMusic<A>, query: &str) -> anyhow::Res
     let songs = match ytmapi_rs::process_json::<_, A>(json.clone(), query) {
         Ok(results) => results.iter().map(song_from_result).collect(),
         Err(e) => {
-            let page: Value = serde_json::from_str(&json).unwrap_or_default();
+            let page: Value = parse_page(&json);
             if is_no_results_page(&page) {
                 return Ok(Vec::new());
             }
@@ -320,6 +431,16 @@ pub(crate) fn is_no_results_page(page: &Value) -> bool {
     !has_shelf && says_no_results
 }
 
+/// `json` read as a page, or `null` when it isn't JSON. That case is logged
+/// with the answer's first 300 characters: `ytmapi-rs` reports it only as
+/// "Response is invalid json" and drops the answer (T-829).
+fn parse_page(json: &str) -> Value {
+    serde_json::from_str(json).unwrap_or_else(|_| {
+        tracing::warn!("YouTube Music answered with a page that isn't JSON: {json:.300}");
+        Value::Null
+    })
+}
+
 /// Runs a search query the way `ytmapi-rs` does, except that a "No results"
 /// page (see [`is_no_results_page`]) is an empty list instead of an error.
 pub(crate) async fn search_or_empty<A, Q>(yt: &YtMusic<A>, query: Q) -> anyhow::Result<Q::Output>
@@ -332,7 +453,7 @@ where
     match ytmapi_rs::process_json::<Q, A>(json.clone(), &query) {
         Ok(found) => Ok(found),
         Err(e) => {
-            let page: Value = serde_json::from_str(&json).unwrap_or_default();
+            let page: Value = parse_page(&json);
             if is_no_results_page(&page) {
                 Ok(Q::Output::default())
             } else {
@@ -429,6 +550,132 @@ pub(crate) fn map_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// What YouTube's rejection looks like once `ytmapi-rs` has read it.
+    fn not_json() -> anyhow::Error {
+        let query = SearchQuery::new_filtered("daft punk", SongsFilter);
+        ytmapi_rs::process_json::<_, NoAuthToken>("<html>sorry</html>".into(), query)
+            .unwrap_err()
+            .into()
+    }
+
+    #[test]
+    fn a_page_that_is_not_json_rejects_the_session() {
+        assert!(is_session_rejected(&not_json()));
+        let serde = serde_json::from_str::<Value>("<html>").unwrap_err();
+        assert!(is_session_rejected(
+            &anyhow::Error::from(serde).context("moods")
+        ));
+        assert!(is_session_rejected(&anyhow::anyhow!(
+            "Http error code 403 recieved in response. Message: <denied>."
+        )));
+    }
+
+    #[test]
+    fn query_problems_do_not_reject_the_session() {
+        let truncated = serde_json::from_str::<Value>(r#"{"a": "#).unwrap_err();
+        assert!(!is_session_rejected(&truncated.into()));
+        assert!(!is_session_rejected(&anyhow::anyhow!(
+            "Http error code 404 recieved in response. Message: <gone>."
+        )));
+        assert!(!is_session_rejected(&anyhow::anyhow!("key not found")));
+    }
+
+    /// A slot whose sessions are numbered 1, 2, 3… in the order they are made.
+    fn numbered() -> (SessionSlot<u32>, AtomicU32) {
+        (SessionSlot::new(SESSION_MAX_AGE), AtomicU32::new(0))
+    }
+
+    #[tokio::test]
+    async fn a_rejected_session_is_replaced_and_the_call_retried_once() {
+        let (slot, made) = numbered();
+        let make = || async { Ok(made.fetch_add(1, Ordering::SeqCst) + 1) };
+        let calls = AtomicU32::new(0);
+        let got = slot
+            .run(make, |session| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    match session {
+                        1 => Err(not_json()),
+                        n => Ok(n),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(got, 2, "answered on the new session");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        // The new session is kept for later calls.
+        let again = slot.run(make, |s| async move { Ok(s) }).await.unwrap();
+        assert_eq!(again, 2);
+        assert_eq!(made.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_second_rejection_is_returned_not_retried_again() {
+        let (slot, made) = numbered();
+        let make = || async { Ok(made.fetch_add(1, Ordering::SeqCst) + 1) };
+        let err = slot
+            .run(make, |_| async { Err::<u32, _>(not_json()) })
+            .await
+            .unwrap_err();
+        assert!(is_session_rejected(&err));
+        assert_eq!(made.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn other_failures_keep_the_session() {
+        let (slot, made) = numbered();
+        let make = || async { Ok(made.fetch_add(1, Ordering::SeqCst) + 1) };
+        let calls = AtomicU32::new(0);
+        let err = slot
+            .run(make, |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Err::<u32, _>(anyhow::anyhow!("key not found")) }
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "key not found");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(slot.run(make, |s| async move { Ok(s) }).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_older_than_the_max_age_is_replaced() {
+        let slot = SessionSlot::new(Duration::ZERO);
+        let made = AtomicU32::new(0);
+        let make = || async { Ok(made.fetch_add(1, Ordering::SeqCst) + 1) };
+        assert_eq!(slot.run(make, |s| async move { Ok(s) }).await.unwrap(), 1);
+        assert_eq!(slot.run(make, |s| async move { Ok(s) }).await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn only_the_first_of_two_failed_calls_replaces_the_session() {
+        let (slot, made) = numbered();
+        let make = || async { Ok(made.fetch_add(1, Ordering::SeqCst) + 1) };
+        let (_, old) = slot.get(make).await.unwrap();
+        slot.forget(old).await;
+        let (new, new_id) = slot.get(make).await.unwrap();
+        // A late failure on the old session must not drop the new one.
+        slot.forget(old).await;
+        assert_eq!(slot.get(make).await.unwrap(), (new, new_id));
+        assert_eq!(made.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_connect_is_tried_again_next_call() {
+        let slot = SessionSlot::<u32>::new(SESSION_MAX_AGE);
+        let tries = AtomicU32::new(0);
+        let make = || async {
+            match tries.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(anyhow::anyhow!("offline")),
+                _ => Ok(7),
+            }
+        };
+        assert!(slot.run(make, |s| async move { Ok(s) }).await.is_err());
+        assert_eq!(slot.run(make, |s| async move { Ok(s) }).await.unwrap(), 7);
+    }
 
     fn found(runs: &[(&str, bool)], history: bool) -> ytmapi_rs::common::SearchSuggestion {
         let runs: Vec<Value> = runs
