@@ -668,7 +668,7 @@ fn no_lyrics_message(msg: &str) -> bool {
         && msg.contains("not found")
 }
 
-macro_rules! with_client {
+macro_rules! on_client {
     ($client:expr, $yt:ident => $call:expr) => {
         match $client {
             Client::Anonymous($yt) => $call,
@@ -677,6 +677,8 @@ macro_rules! with_client {
     };
 }
 
+/// Every call goes through [`YtmSearcher::with_client`], so a session
+/// YouTube rejects is replaced and the call made once more (T-829).
 #[async_trait]
 impl Catalog for YtmSearcher {
     async fn search_collections(
@@ -684,47 +686,59 @@ impl Catalog for YtmSearcher {
         query: &str,
         kind: CollectionKind,
     ) -> anyhow::Result<Vec<CollectionSummary>> {
-        let client = self.client().await?;
-        let mut out = match kind {
-            CollectionKind::Album => {
-                let found = with_client!(&client, yt => search_albums(yt, query).await?);
-                found.iter().map(album_summary).collect::<Vec<_>>()
-            }
-            CollectionKind::Playlist => {
-                let query = SearchQuery::new_filtered(query, PlaylistsFilter);
-                let found = with_client!(&client, yt => search_or_empty(yt, query).await?);
-                found.iter().filter_map(playlist_summary).collect()
-            }
-            CollectionKind::Mix | CollectionKind::Smart => {
-                anyhow::bail!("mixes and smart lists are not searchable")
-            }
-        };
+        if matches!(kind, CollectionKind::Mix | CollectionKind::Smart) {
+            anyhow::bail!("mixes and smart lists are not searchable");
+        }
+        let mut out = self
+            .with_client(|client| async move {
+                Ok(match kind {
+                    CollectionKind::Album => {
+                        let found = on_client!(&client, yt => search_albums(yt, query).await?);
+                        found.iter().map(album_summary).collect::<Vec<_>>()
+                    }
+                    _ => {
+                        let query = SearchQuery::new_filtered(query, PlaylistsFilter);
+                        let found = on_client!(&client, yt => search_or_empty(yt, query).await?);
+                        found.iter().filter_map(playlist_summary).collect()
+                    }
+                })
+            })
+            .await?;
         out.truncate(MAX_RESULTS);
         Ok(out)
     }
 
     async fn album(&self, id: &str) -> anyhow::Result<Option<Collection>> {
-        let client = self.client().await?;
-        let album = with_client!(&client, yt => yt.get_album(AlbumID::from_raw(id)).await);
-        match album {
-            Ok(album) => Ok(Some(album_collection(id, &album))),
-            Err(e) if is_not_found(&e) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        let album = self
+            .with_client(|client| async move {
+                match on_client!(&client, yt => yt.get_album(AlbumID::from_raw(id)).await) {
+                    Ok(album) => Ok(Some(album)),
+                    Err(e) if is_not_found(&e) => Ok(None),
+                    Err(e) => Err(e.into()),
+                }
+            })
+            .await?;
+        Ok(album.map(|album| album_collection(id, &album)))
     }
 
     async fn playlist(&self, id: &str) -> anyhow::Result<Option<Collection>> {
-        let client = self.client().await?;
-        let pid = browse_playlist_id(id);
-        let tracks = GetPlaylistTracksQuery::new(PlaylistID::from_raw(pid.as_str()));
-        let fetched = with_client!(&client, yt => tokio::try_join!(
-            yt.get_playlist_details(PlaylistID::from_raw(pid.as_str())),
-            playlist_tracks(yt, &tracks),
-        ));
-        let (details, songs) = match fetched {
-            Ok(both) => both,
-            Err(e) if is_not_found(&e) => return Ok(None),
-            Err(e) => return Err(e.into()),
+        let fetched = self
+            .with_client(|client| async move {
+                let pid = browse_playlist_id(id);
+                let tracks = GetPlaylistTracksQuery::new(PlaylistID::from_raw(pid.as_str()));
+                let fetched = on_client!(&client, yt => tokio::try_join!(
+                    yt.get_playlist_details(PlaylistID::from_raw(pid.as_str())),
+                    playlist_tracks(yt, &tracks),
+                ));
+                match fetched {
+                    Ok(both) => Ok(Some(both)),
+                    Err(e) if is_not_found(&e) => Ok(None),
+                    Err(e) => Err(e.into()),
+                }
+            })
+            .await?;
+        let Some((details, songs)) = fetched else {
+            return Ok(None);
         };
         Ok(Some(Collection {
             summary: CollectionSummary {
@@ -739,8 +753,11 @@ impl Catalog for YtmSearcher {
     }
 
     async fn artist(&self, id: &str) -> anyhow::Result<Option<Artist>> {
-        let client = self.client().await?;
-        let fetched = with_client!(&client, yt => fetch_artist(yt, id).await?);
+        let fetched = self
+            .with_client(
+                |client| async move { on_client!(&client, yt => fetch_artist(yt, id).await) },
+            )
+            .await?;
         let Some((page, raw)) = fetched else {
             return Ok(None);
         };
@@ -766,29 +783,37 @@ impl Catalog for YtmSearcher {
     }
 
     async fn search_artists(&self, query: &str) -> anyhow::Result<Vec<ArtistSummary>> {
-        let client = self.client().await?;
-        let query = SearchQuery::new_filtered(query, ArtistsFilter);
-        let found = with_client!(&client, yt => search_or_empty(yt, query).await?);
+        let found = self
+            .with_client(|client| async move {
+                let query = SearchQuery::new_filtered(query, ArtistsFilter);
+                Ok(on_client!(&client, yt => search_or_empty(yt, query).await?))
+            })
+            .await?;
         let mut out: Vec<ArtistSummary> = found.iter().map(artist_summary).collect();
         out.truncate(MAX_RESULTS);
         Ok(out)
     }
 
     async fn youtube_lyrics(&self, video_id: &str) -> anyhow::Result<Option<String>> {
-        let client = self.client().await?;
-        let lyrics_id = with_client!(&client, yt => yt
-            .get_lyrics_id(ytmapi_rs::common::VideoID::from_raw(video_id))
-            .await);
-        let lyrics_id = match lyrics_id {
-            Ok(id) => id,
-            Err(e) if is_no_lyrics(&e) => return Ok(None),
-            Err(e) => return Err(e.into()),
-        };
-        let lyrics = with_client!(&client, yt => yt.get_lyrics(lyrics_id).await);
-        let lyrics = match lyrics {
-            Ok(lyrics) => lyrics,
-            Err(e) if is_no_lyrics(&e) => return Ok(None),
-            Err(e) => return Err(e.into()),
+        let lyrics = self
+            .with_client(|client| async move {
+                let lyrics_id = on_client!(&client, yt => yt
+                    .get_lyrics_id(ytmapi_rs::common::VideoID::from_raw(video_id))
+                    .await);
+                let lyrics_id = match lyrics_id {
+                    Ok(id) => id,
+                    Err(e) if is_no_lyrics(&e) => return Ok(None),
+                    Err(e) => return Err(e.into()),
+                };
+                match on_client!(&client, yt => yt.get_lyrics(lyrics_id).await) {
+                    Ok(lyrics) => Ok(Some(lyrics)),
+                    Err(e) if is_no_lyrics(&e) => Ok(None),
+                    Err(e) => Err(e.into()),
+                }
+            })
+            .await?;
+        let Some(lyrics) = lyrics else {
+            return Ok(None);
         };
         let text = lyrics.lyrics.trim();
         Ok((!text.is_empty()).then(|| text.to_owned()))
