@@ -907,19 +907,22 @@ impl Actor {
                 let _ = reply.send(());
             }
             Command::PlaySuggestion(video_id, reply) => {
-                let song = self
-                    .suggestions()
-                    .into_iter()
-                    .find(|s| s.video_id == video_id);
+                let shown = self.suggestions();
+                let at = shown.iter().position(|s| s.video_id == video_id);
+                // The picked song and the ones shown above it leave the radio. By the
+                // order shown, which is not the radio's when artists are spread.
+                let passed: HashSet<String> = shown[..at.map_or(0, |at| at + 1)]
+                    .iter()
+                    .map(|s| s.video_id.clone())
+                    .collect();
+                let song = at.map(|at| shown[at].clone());
                 let found = song.is_some();
                 if let Some(song) = song {
                     self.fade.end_fade_in();
                     self.queue.replace_current(song);
                     self.looped.clear();
                     self.fill_loop();
-                    if let Some(at) = self.radio_songs.iter().position(|s| s.video_id == video_id) {
-                        self.radio_songs.drain(..=at);
-                    }
+                    self.radio_songs.retain(|s| !passed.contains(&s.video_id));
                     self.paused = false;
                     self.start_current(now);
                 }
@@ -3533,6 +3536,52 @@ mod tests {
         assert_eq!(upcoming, ["B"]);
         assert_eq!(suggested(&r), ["s3"]);
         assert_eq!(v.autoplay.based_on.unwrap().video_id, "B");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn playing_a_varied_suggestion_drops_the_songs_shown_above_it() {
+        let by = |id: &str, artists: &str| Song {
+            artists: artists.into(),
+            ..radio_song(id)
+        };
+        // The shuffle is random: many loads, so dropping by the radio's order instead
+        // of the order shown would lose or keep the wrong song at least once.
+        for _ in 0..20 {
+            let radio = FakeRadio::default();
+            radio.set(
+                "B",
+                vec![
+                    by("B", "X"),
+                    by("x1", "X"),
+                    by("x2", "X"),
+                    by("x3", "X"),
+                    by("x4", "X"),
+                    by("f", "F"),
+                ],
+            );
+            let r = rig_full(
+                FakeEngine::new(Duration::ZERO),
+                FakeSource::default(),
+                radio,
+                true,
+                None,
+                true,
+            );
+            r.player.play_next(song("A", Some(200))).await.unwrap();
+            r.player.play_next(by("B", "X")).await.unwrap();
+            quiesce().await;
+            // After B, a song by X: the one song by another artist is shown first.
+            let shown = suggested(&r);
+            assert_eq!(shown.len(), 5);
+            assert_eq!(shown[0], "f");
+            assert!(r.player.play_suggestion(shown[1].clone()).await.unwrap());
+            wait_call(&r.engine, &format!("play:{}", shown[1])).await;
+            quiesce().await;
+            assert_eq!(current_id(&r), Some(shown[1].clone()));
+            assert_eq!(view(&r).autoplay.based_on.unwrap().video_id, "B");
+            // "f" was shown above the picked song and goes; the songs below all stay.
+            assert_eq!(suggested(&r), shown[2..]);
+        }
     }
 
     #[tokio::test(start_paused = true)]
