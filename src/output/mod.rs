@@ -1011,6 +1011,7 @@ mod tests {
                 enabled: false,
                 hidden: crate::hidden::Hidden::in_memory(),
                 offline_first: None,
+                vary: false,
             },
             std::time::Duration::ZERO,
             crate::autoplay::Repeat::Off,

@@ -260,6 +260,7 @@ async fn run(cfg: Config, errors: ErrorLog, deadline: shutdown::Clock) -> anyhow
             enabled: autoplay_enabled(&db)?,
             hidden: hidden.clone(),
             offline_first: Some(offline_first),
+            vary: true,
         },
         Duration::from_secs(crossfade_secs(&db)?.into()),
         repeat_mode(&db)?,

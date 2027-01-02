@@ -114,7 +114,7 @@ Idle: `current` is `null`, `status` is `"stopped"`, `positionMs` is `0`, `positi
 |---|---|---|
 | `enabled` | boolean | The autoplay switch. Always shows the switch, even when nothing is playing. On by default. |
 | `basedOn` | Song or `null` | The song the listed suggestions came from, normally the last song in the queue. It can lag behind for a moment while a new radio loads, and it can be set while `songs` is empty. |
-| `songs` | Song[] | Up to 10 suggested songs, best first. Songs in the queue and recently played songs are left out. Empty only when autoplay is off, nothing is playing, the last fetch failed, or before the first load. |
+| `songs` | Song[] | Up to 10 suggested songs, in the order they would play. Songs in the queue and the last 50 plays are left out. For variety the order is shuffled each time a radio loads (the radio's top songs are still more likely first), songs from the last 500 plays come after the others, and the same artist is not listed twice in a row when another can go between. Empty only when autoplay is off, nothing is playing, the last fetch failed, or before the first load. |
 
 When the queue runs out (the last song ends, is skipped, or fails) and autoplay is on, the server plays the first suggestion by itself.
 
