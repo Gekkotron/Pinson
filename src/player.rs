@@ -14,7 +14,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::autoplay::{
-    HEARD_WINDOW, RECENT_FILTER, Repeat, pick_suggestions, prefer_offline, vary,
+    HEARD_WINDOW, RECENT_FILTER, Repeat, SHOWN_SUGGESTIONS, pick_suggestions, prefer_offline,
+    spread_suggestions, suggestable, vary,
 };
 use crate::crossfade::{self, Chain, ChainEvent, ChainHandle, Withdrawn};
 use crate::engine::null::NullEngine;
@@ -662,6 +663,8 @@ struct Actor {
     /// The last radio fetched and the recent history it was filtered with.
     radio_songs: Vec<Song>,
     recent: HashSet<String>,
+    /// The songs heard lately when the radio loaded: suggested after the rest when varying.
+    heard: HashSet<String>,
     based_on: Option<Song>,
     fetch: Option<RadioFetch>,
     /// A failure notice was sent and no fetch has succeeded since.
@@ -1060,6 +1063,7 @@ impl Actor {
         self.seed = None;
         self.radio_songs.clear();
         self.recent.clear();
+        self.heard.clear();
         self.based_on = None;
         self.fetch = None;
         self.failed_during = None;
@@ -1104,11 +1108,12 @@ impl Actor {
             }) => {
                 // Once per load, so the suggestions shown stay put until the next one.
                 self.radio_songs = if self.vary {
-                    vary(songs, &loaded.seed_song, &heard, &mut rand::rng())
+                    vary(songs, &heard, &mut rand::rng())
                 } else {
                     songs
                 };
                 self.recent = recent;
+                self.heard = heard;
                 self.based_on = Some(loaded.seed_song);
                 self.failure_shown = false;
                 self.failed_during = None;
@@ -1117,6 +1122,7 @@ impl Actor {
                 tracing::warn!("autoplay radio failed: {e:#}");
                 self.radio_songs.clear();
                 self.recent.clear();
+                self.heard.clear();
                 self.based_on = None;
                 self.failed_during = self.queue.current().map(|c| c.id);
                 if !self.failure_shown {
@@ -1129,7 +1135,9 @@ impl Actor {
         self.publish(now);
     }
 
-    /// The radio without the seed, anything queued, recent plays and hidden songs.
+    /// The radio without the seed, anything queued, recent plays and hidden songs. When
+    /// varying, artists are spread only now, so a song left out never separates two songs
+    /// by the same artist. While YouTube is broken the offline songs keep their order.
     fn suggestions(&self) -> Vec<Song> {
         let mut exclude = self.recent.clone();
         exclude.extend(self.played_recently.iter().cloned());
@@ -1145,6 +1153,22 @@ impl Actor {
         match self.offline_songs() {
             Some(local) => {
                 pick_suggestions(&prefer_offline(&self.radio_songs, local), &exclude, &hidden)
+            }
+            None if self.vary => {
+                let after = self
+                    .queue
+                    .upcoming()
+                    .back()
+                    .or(self.queue.current())
+                    .map(|e| &e.song)
+                    .or(self.based_on.as_ref());
+                let mut songs = spread_suggestions(
+                    suggestable(&self.radio_songs, &exclude, &hidden),
+                    after,
+                    &self.heard,
+                );
+                songs.truncate(SHOWN_SUGGESTIONS);
+                songs
             }
             None => pick_suggestions(&self.radio_songs, &exclude, &hidden),
         }
@@ -1895,6 +1919,7 @@ fn spawn_player_inner(
         seed: None,
         radio_songs: Vec::new(),
         recent: HashSet::new(),
+        heard: HashSet::new(),
         based_on: None,
         fetch: None,
         failure_shown: false,
@@ -1937,6 +1962,7 @@ mod tests {
         events: mpsc::UnboundedSender<EngineEvent>,
         radio: FakeRadio,
         history: History,
+        hidden: crate::hidden::Hidden,
     }
 
     fn rig_built(source: FakeSource, latency: Duration, radio: FakeRadio, enabled: bool) -> Rig {
@@ -1967,6 +1993,7 @@ mod tests {
     ) -> Rig {
         let (tx, rx) = mpsc::unbounded_channel();
         let history = History::new(Db::in_memory());
+        let hidden = crate::hidden::Hidden::in_memory();
         let player = spawn_player(
             Some(Box::new(engine.clone())),
             rx,
@@ -1975,7 +2002,7 @@ mod tests {
                 radio: Arc::new(radio.clone()),
                 history: history.clone(),
                 enabled,
-                hidden: crate::hidden::Hidden::in_memory(),
+                hidden: hidden.clone(),
                 offline_first,
                 vary,
             },
@@ -1989,6 +2016,7 @@ mod tests {
             events: tx,
             radio,
             history,
+            hidden,
         }
     }
 
@@ -2096,6 +2124,7 @@ mod tests {
         let source = FakeSource::default();
         let radio = FakeRadio::default();
         let history = History::new(Db::in_memory());
+        let hidden = crate::hidden::Hidden::in_memory();
         let player = spawn_player(
             None,
             rx,
@@ -2104,7 +2133,7 @@ mod tests {
                 radio: Arc::new(radio.clone()),
                 history: history.clone(),
                 enabled: false,
-                hidden: crate::hidden::Hidden::in_memory(),
+                hidden: hidden.clone(),
                 offline_first: None,
                 vary: false,
             },
@@ -2118,6 +2147,7 @@ mod tests {
             events: tx,
             radio,
             history,
+            hidden,
         }
     }
 
@@ -3280,6 +3310,35 @@ mod tests {
         r.player.play_next(by("A", "X")).await.unwrap();
         quiesce().await;
         assert_eq!(suggested(&r), ["f", "x1", "h"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn varied_suggestions_spread_artists_after_leaving_songs_out() {
+        let by = |id: &str, artists: &str| Song {
+            artists: artists.into(),
+            ..radio_song(id)
+        };
+        // The shuffle is random: many loads, so a hidden song that ends up between the
+        // two songs by the seed's artist would show up at least once.
+        for _ in 0..20 {
+            let radio = FakeRadio::default();
+            radio.set(
+                "A",
+                vec![by("h1", "H"), by("x1", "X"), by("f", "F"), by("h2", "H")],
+            );
+            let r = rig_full(
+                FakeEngine::new(Duration::ZERO),
+                FakeSource::default(),
+                radio,
+                true,
+                None,
+                true,
+            );
+            r.hidden.hide_artist("H").unwrap();
+            r.player.play_next(by("A", "X")).await.unwrap();
+            quiesce().await;
+            assert_eq!(suggested(&r), ["f", "x1"]);
+        }
     }
 
     #[tokio::test(start_paused = true)]
