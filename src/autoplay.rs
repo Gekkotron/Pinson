@@ -91,13 +91,19 @@ pub fn pick_suggestions(
     exclude: &HashSet<String>,
     hidden: &HiddenSet,
 ) -> Vec<Song> {
+    let mut songs = suggestable(radio, exclude, hidden);
+    songs.truncate(SHOWN_SUGGESTIONS);
+    songs
+}
+
+/// The radio in its order, without excluded or hidden songs or repeats.
+pub fn suggestable(radio: &[Song], exclude: &HashSet<String>, hidden: &HiddenSet) -> Vec<Song> {
     let mut seen = HashSet::new();
     radio
         .iter()
         .filter(|s| {
             !exclude.contains(&s.video_id) && !hidden.hides(s) && seen.insert(s.video_id.clone())
         })
-        .take(SHOWN_SUGGESTIONS)
         .cloned()
         .collect()
 }
@@ -121,22 +127,32 @@ pub fn prefer_offline(radio: &[Song], local: Vec<Song>) -> Vec<Song> {
 const HALF_WEIGHT_AT: f64 = 8.0;
 
 /// Orders a freshly loaded radio for variety, so the same song doesn't start the same
-/// suggestions every time: songs not in `heard` (the latest plays) before those in it; in
-/// each group a shuffle that still favours YouTube Music's order; then artists spread out,
-/// so no artist follows itself when another can go between, starting after `after` (the
-/// song the radio is for).
-pub fn vary(
-    radio: Vec<Song>,
-    after: &Song,
-    heard: &HashSet<String>,
-    rng: &mut impl rand::Rng,
-) -> Vec<Song> {
+/// suggestions every time: songs not in `heard` (the latest plays) before those in it, and
+/// in each group a shuffle that still favours YouTube Music's order. Artists are spread
+/// later, by [`spread_suggestions`], once the songs that won't be suggested are left out.
+pub fn vary(radio: Vec<Song>, heard: &HashSet<String>, rng: &mut impl rand::Rng) -> Vec<Song> {
     let (old, fresh): (Vec<Song>, Vec<Song>) =
         radio.into_iter().partition(|s| heard.contains(&s.video_id));
-    let mut last = artist_keys(after);
+    let mut out = weighted_shuffle(fresh, rng);
+    out.extend(weighted_shuffle(old, rng));
+    out
+}
+
+/// Spreads the artists of suggestions (a [`vary`]-ordered radio, already without the songs
+/// that can't be suggested), so no artist follows itself when another can go between,
+/// starting after `after` (the song the suggestions play after). Songs in `heard` stay
+/// after the others.
+pub fn spread_suggestions(
+    songs: Vec<Song>,
+    after: Option<&Song>,
+    heard: &HashSet<String>,
+) -> Vec<Song> {
+    let (old, fresh): (Vec<Song>, Vec<Song>) =
+        songs.into_iter().partition(|s| heard.contains(&s.video_id));
+    let mut last = after.map(artist_keys).unwrap_or_default();
     let mut out = Vec::with_capacity(fresh.len() + old.len());
     for group in [fresh, old] {
-        spread_artists(weighted_shuffle(group, rng), &mut last, &mut out);
+        spread_artists(group, &mut last, &mut out);
     }
     out
 }
@@ -350,14 +366,20 @@ mod tests {
         }
     }
 
-    fn varied(radio: &[Song], after: &Song, heard: &[&str], seed: u64) -> Vec<Song> {
-        let heard: HashSet<String> = heard.iter().map(|h| h.to_string()).collect();
+    fn varied(radio: &[Song], heard: &[&str], seed: u64) -> Vec<Song> {
         vary(
             radio.to_vec(),
-            after,
-            &heard,
+            &set(heard),
             &mut StdRng::seed_from_u64(seed),
         )
+    }
+
+    fn set(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|h| h.to_string()).collect()
+    }
+
+    fn spread(songs: &[Song], after: &Song, heard: &[&str]) -> Vec<Song> {
+        spread_suggestions(songs.to_vec(), Some(after), &set(heard))
     }
 
     /// Thirty songs, each by its own artist.
@@ -371,7 +393,7 @@ mod tests {
     fn vary_keeps_every_song() {
         let radio = solo_radio();
         for seed in 0..20 {
-            let mut out = ids(&varied(&radio, &by("S", "seed"), &[], seed))
+            let mut out = ids(&varied(&radio, &[], seed))
                 .into_iter()
                 .map(String::from)
                 .collect::<Vec<_>>();
@@ -387,7 +409,7 @@ mod tests {
         let radio = solo_radio();
         let orders: HashSet<Vec<String>> = (0..10)
             .map(|seed| {
-                ids(&varied(&radio, &by("S", "seed"), &[], seed))
+                ids(&varied(&radio, &[], seed))
                     .into_iter()
                     .map(String::from)
                     .collect()
@@ -395,11 +417,7 @@ mod tests {
             .collect();
         assert!(orders.len() >= 9, "only {} different orders", orders.len());
         let firsts: HashSet<String> = (0..50)
-            .map(|seed| {
-                varied(&radio, &by("S", "seed"), &[], seed)[0]
-                    .video_id
-                    .clone()
-            })
+            .map(|seed| varied(&radio, &[], seed)[0].video_id.clone())
             .collect();
         assert!(
             firsts.len() >= 5,
@@ -414,7 +432,7 @@ mod tests {
         let runs = 1000;
         let top_first = (0..runs)
             .filter(|&seed| {
-                let out = varied(&radio, &by("S", "seed"), &[], seed);
+                let out = varied(&radio, &[], seed);
                 let at = |id: &str| out.iter().position(|s| s.video_id == id).unwrap();
                 at("s0") < at("s29")
             })
@@ -425,7 +443,7 @@ mod tests {
         );
         let firsts_in_top_ten = (0..runs)
             .filter(|&seed| {
-                let first = &varied(&radio, &by("S", "seed"), &[], seed)[0].video_id;
+                let first = &varied(&radio, &[], seed)[0].video_id;
                 radio[..10].iter().any(|s| &s.video_id == first)
             })
             .count();
@@ -440,19 +458,20 @@ mod tests {
         let radio = solo_radio();
         let heard = ["s0", "s1", "s2", "s3", "s4"];
         for seed in 0..50 {
-            let out = varied(&radio, &by("S", "seed"), &heard, seed);
+            let out = varied(&radio, &heard, seed);
             let tail: HashSet<&str> = ids(&out[25..]).into_iter().collect();
             assert_eq!(tail, heard.into_iter().collect(), "seed {seed}");
         }
     }
 
     #[test]
-    fn vary_spreads_artists_when_it_can() {
+    fn varied_then_spread_keeps_artists_apart_when_it_can() {
         // A radio full of the seed's artist, like YouTube Music's often are.
         let mut radio: Vec<Song> = (0..12).map(|i| by(&format!("x{i}"), "X")).collect();
         radio.extend((0..12).map(|i| by(&format!("o{i}"), &format!("Other {i}"))));
         for seed in 0..50 {
-            let out = varied(&radio, &by("S", "x"), &[], seed);
+            let out = spread(&varied(&radio, &[], seed), &by("S", "x"), &[]);
+            assert_eq!(out.len(), radio.len());
             assert_ne!(
                 out[0].artists, "X",
                 "seed {seed}: first follows the seed's artist"
@@ -469,28 +488,62 @@ mod tests {
     }
 
     #[test]
-    fn vary_counts_a_shared_credit_as_the_same_artist() {
-        let radio = vec![by("a", "Y feat. Z"), by("b", "W")];
-        for seed in 0..20 {
-            assert_eq!(
-                ids(&varied(&radio, &by("S", "X & Z"), &[], seed)),
-                ["b", "a"]
-            );
-        }
+    fn spread_keeps_the_order_when_no_artist_follows_itself() {
+        let songs = vec![by("a", "X"), by("b", "Y"), by("c", "X")];
+        assert_eq!(ids(&spread(&songs, &by("S", "Z"), &[])), ["a", "b", "c"]);
     }
 
     #[test]
-    fn vary_keeps_an_artist_twice_in_a_row_when_nothing_else_is_left() {
-        let radio = vec![by("a", "X"), by("b", "X"), by("c", "Y")];
-        for seed in 0..20 {
-            let out = varied(&radio, &by("S", "X"), &[], seed);
-            assert_eq!(out[0].video_id, "c", "seed {seed}");
-            assert_eq!(out.len(), 3);
-        }
+    fn spread_moves_a_song_by_the_artist_before_it() {
+        let songs = vec![by("x1", "X"), by("f", "F")];
+        assert_eq!(ids(&spread(&songs, &by("S", "X"), &[])), ["f", "x1"]);
+        let songs = vec![by("a", "X"), by("b", "X"), by("c", "Y"), by("d", "Z")];
+        assert_eq!(
+            ids(&spread(&songs, &by("S", "W"), &[])),
+            ["a", "c", "b", "d"]
+        );
     }
 
     #[test]
-    fn vary_of_nothing_is_nothing() {
-        assert!(varied(&[], &by("S", "X"), &["S"], 1).is_empty());
+    fn spread_without_a_song_before_starts_with_the_first() {
+        let songs = vec![by("x1", "X"), by("x2", "X"), by("f", "F")];
+        assert_eq!(
+            ids(&spread_suggestions(songs, None, &HashSet::new())),
+            ["x1", "f", "x2"]
+        );
+    }
+
+    #[test]
+    fn spread_keeps_songs_heard_lately_after_the_others() {
+        let songs = vec![by("f1", "X"), by("f2", "X"), by("h", "Y")];
+        // h could go between the two X songs, but it was heard lately.
+        assert_eq!(
+            ids(&spread(&songs, &by("S", "Z"), &["h"])),
+            ["f1", "f2", "h"]
+        );
+        // The first heard song still avoids the artist of the last fresh one.
+        let songs = vec![by("f", "X"), by("h1", "X"), by("h2", "Y")];
+        assert_eq!(
+            ids(&spread(&songs, &by("S", "Z"), &["h1", "h2"])),
+            ["f", "h2", "h1"]
+        );
+    }
+
+    #[test]
+    fn spread_counts_a_shared_credit_as_the_same_artist() {
+        let songs = vec![by("a", "Y feat. Z"), by("b", "W")];
+        assert_eq!(ids(&spread(&songs, &by("S", "X & Z"), &[])), ["b", "a"]);
+    }
+
+    #[test]
+    fn spread_keeps_an_artist_twice_in_a_row_when_nothing_else_is_left() {
+        let songs = vec![by("a", "X"), by("b", "X"), by("c", "Y")];
+        assert_eq!(ids(&spread(&songs, &by("S", "X"), &[])), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn vary_and_spread_of_nothing_is_nothing() {
+        assert!(varied(&[], &["S"], 1).is_empty());
+        assert!(spread(&[], &by("S", "X"), &["S"]).is_empty());
     }
 }
