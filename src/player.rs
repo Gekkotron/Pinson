@@ -13,7 +13,9 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::autoplay::{RECENT_FILTER, Repeat, pick_suggestions, prefer_offline};
+use crate::autoplay::{
+    HEARD_WINDOW, RECENT_FILTER, Repeat, pick_suggestions, prefer_offline, vary,
+};
 use crate::crossfade::{self, Chain, ChainEvent, ChainHandle, Withdrawn};
 use crate::engine::null::NullEngine;
 use crate::engine::{AudioEngine, EngineEvent};
@@ -75,6 +77,8 @@ pub struct Autoplay {
     /// While YouTube playback is broken, the songs with an offline copy (favorites) to
     /// suggest instead; `None` from it, or no hook, suggests from the radio as usual.
     pub offline_first: Option<OfflineFirst>,
+    /// Reorders each radio for variety (see [`vary`]); off keeps YouTube Music's order.
+    pub vary: bool,
 }
 
 /// See [`Autoplay::offline_first`].
@@ -523,7 +527,16 @@ async fn wait_prefetch(prefetch: &mut Option<Prefetch>, wanted: bool) -> Prefetc
 struct RadioFetch {
     seed: EntryId,
     seed_song: Song,
-    task: JoinHandle<anyhow::Result<(Vec<Song>, HashSet<String>)>>,
+    task: JoinHandle<anyhow::Result<RadioSongs>>,
+}
+
+/// A fetched radio and the history it is filtered with.
+struct RadioSongs {
+    songs: Vec<Song>,
+    /// The latest `RECENT_FILTER` plays: left out of suggestions.
+    recent: HashSet<String>,
+    /// The latest `HEARD_WINDOW` plays: suggested after the rest when varying.
+    heard: HashSet<String>,
 }
 
 impl RadioFetch {
@@ -537,19 +550,29 @@ impl RadioFetch {
             let songs = tokio::time::timeout(RADIO_TIMEOUT, radio.radio(&video_id))
                 .await
                 .map_err(|_| anyhow!("radio request timed out"))??;
-            let recent =
-                match tokio::task::spawn_blocking(move || history.recent(RECENT_FILTER)).await {
-                    Ok(Ok(songs)) => songs.into_iter().map(|s| s.video_id).collect(),
+            let plays =
+                match tokio::task::spawn_blocking(move || history.recent(HEARD_WINDOW)).await {
+                    Ok(Ok(plays)) => plays,
                     Ok(Err(e)) => {
                         tracing::warn!("reading history for autoplay failed: {e:#}");
-                        HashSet::new()
+                        Vec::new()
                     }
                     Err(e) => {
                         tracing::warn!("history task failed: {e}");
-                        HashSet::new()
+                        Vec::new()
                     }
                 };
-            Ok((songs, recent))
+            let recent = plays
+                .iter()
+                .take(RECENT_FILTER)
+                .map(|s| s.video_id.clone())
+                .collect();
+            let heard = plays.into_iter().map(|s| s.video_id).collect();
+            Ok(RadioSongs {
+                songs,
+                recent,
+                heard,
+            })
         });
         Self {
             seed: seed.id,
@@ -568,7 +591,7 @@ impl Drop for RadioFetch {
 struct RadioLoaded {
     seed: EntryId,
     seed_song: Song,
-    result: anyhow::Result<(Vec<Song>, HashSet<String>)>,
+    result: anyhow::Result<RadioSongs>,
 }
 
 async fn wait_radio(fetch: &mut Option<RadioFetch>) -> RadioLoaded {
@@ -632,6 +655,8 @@ struct Actor {
     history: History,
     hidden: Hidden,
     offline_first: Option<OfflineFirst>,
+    /// See [`Autoplay::vary`].
+    vary: bool,
     /// The queue entry the suggestions are (being) fetched for.
     seed: Option<EntryId>,
     /// The last radio fetched and the recent history it was filtered with.
@@ -1072,8 +1097,17 @@ impl Actor {
             return;
         }
         match loaded.result {
-            Ok((songs, recent)) => {
-                self.radio_songs = songs;
+            Ok(RadioSongs {
+                songs,
+                recent,
+                heard,
+            }) => {
+                // Once per load, so the suggestions shown stay put until the next one.
+                self.radio_songs = if self.vary {
+                    vary(songs, &loaded.seed_song, &heard, &mut rand::rng())
+                } else {
+                    songs
+                };
                 self.recent = recent;
                 self.based_on = Some(loaded.seed_song);
                 self.failure_shown = false;
@@ -1857,6 +1891,7 @@ fn spawn_player_inner(
         history: autoplay.history,
         hidden: autoplay.hidden,
         offline_first: autoplay.offline_first,
+        vary: autoplay.vary,
         seed: None,
         radio_songs: Vec::new(),
         recent: HashSet::new(),
@@ -1919,6 +1954,17 @@ mod tests {
         enabled: bool,
         offline_first: Option<OfflineFirst>,
     ) -> Rig {
+        rig_full(engine, source, radio, enabled, offline_first, false)
+    }
+
+    fn rig_full(
+        engine: FakeEngine,
+        source: FakeSource,
+        radio: FakeRadio,
+        enabled: bool,
+        offline_first: Option<OfflineFirst>,
+        vary: bool,
+    ) -> Rig {
         let (tx, rx) = mpsc::unbounded_channel();
         let history = History::new(Db::in_memory());
         let player = spawn_player(
@@ -1931,6 +1977,7 @@ mod tests {
                 enabled,
                 hidden: crate::hidden::Hidden::in_memory(),
                 offline_first,
+                vary,
             },
             std::time::Duration::ZERO,
             crate::autoplay::Repeat::Off,
@@ -2059,6 +2106,7 @@ mod tests {
                 enabled: false,
                 hidden: crate::hidden::Hidden::in_memory(),
                 offline_first: None,
+                vary: false,
             },
             std::time::Duration::ZERO,
             crate::autoplay::Repeat::Off,
@@ -3206,6 +3254,35 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn varied_suggestions_skip_the_seed_artist_and_songs_heard_lately() {
+        let by = |id: &str, artists: &str| Song {
+            artists: artists.into(),
+            ..radio_song(id)
+        };
+        let radio = FakeRadio::default();
+        radio.set(
+            "A",
+            vec![by("A", "X"), by("x1", "X"), by("h", "H"), by("f", "F")],
+        );
+        let r = rig_full(
+            FakeEngine::new(Duration::ZERO),
+            FakeSource::default(),
+            radio,
+            true,
+            None,
+            true,
+        );
+        // Heard lately, but longer ago than the plays kept out of suggestions.
+        r.history.record(&by("h", "H")).unwrap();
+        for i in 0..crate::autoplay::RECENT_FILTER {
+            r.history.record(&radio_song(&format!("p{i}"))).unwrap();
+        }
+        r.player.play_next(by("A", "X")).await.unwrap();
+        quiesce().await;
+        assert_eq!(suggested(&r), ["f", "x1", "h"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn suggestions_skip_queue_and_history() {
         let radio = FakeRadio::default();
         radio.set("B", ["B", "A", "h", "k"].map(radio_song).into());
@@ -4088,6 +4165,7 @@ mod tests {
                 enabled: false,
                 hidden: crate::hidden::Hidden::in_memory(),
                 offline_first: None,
+                vary: false,
             },
             Duration::from_secs(crossfade_secs),
             Repeat::Off,

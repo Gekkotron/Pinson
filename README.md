@@ -130,7 +130,7 @@ cp backups/pinson-20261209.db pinson.db   # pick the day you want
 
 Start Pinson again. Moving `pinson.db-wal` and `pinson.db-shm` away matters: they belong to the old file, and SQLite could apply them to the copy.
 
-**Autoplay.** Suggestions come from the YouTube Music radio of the last song in the queue (the playing song if nothing is queued). Songs already queued or played recently are left out. When the queue ends, the first suggestion plays. The Autoplay switch in Up next turns this on or off; the choice is stored in `pinson.db`. It is on by default.
+**Autoplay.** Suggestions come from the YouTube Music radio of the last song in the queue (the playing song if nothing is queued). Songs already queued or among your last 50 plays are left out. For variety, the radio is reordered each time it loads: songs you have not heard in your last 500 plays come first, the order is shuffled but still favours the radio's top songs, and the same artist does not play twice in a row when another can go between (starting with the artist of the song the radio is for). So starting the same song does not lead to the same songs every time. When the queue ends, the first suggestion plays. The Autoplay switch in Up next turns this on or off; the choice is stored in `pinson.db`. It is on by default.
 
 **Crossfade.** The Crossfade row in Up next sets how long one song blends into the next: Off, 3, 6 or 12 s. It is 6 s by default and is stored in `pinson.db`. Chromecast, UPnP and browser outputs play songs without crossfade, so the row is greyed out on them.
 
